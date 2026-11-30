@@ -3665,6 +3665,7 @@ function buildDailyChallengeCities(allCities2, dateKey) {
 var allCities = Cities_v2_default;
 var SUPABASE_URL = process.env.SUPABASE_URL ?? process.env.VITE_SUPABASE_URL;
 var SUPABASE_SECRET_KEY = process.env.SUPABASE_SECRET_KEY;
+var MIDNIGHT_GRACE_MS = 15 * 6e4;
 async function handler(req, res) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
@@ -3672,6 +3673,24 @@ async function handler(req, res) {
   if (!SUPABASE_URL || !SUPABASE_SECRET_KEY) {
     console.error("submit-daily: missing SUPABASE_URL or SUPABASE_SECRET_KEY");
     return res.status(500).json({ error: "Server not configured" });
+  }
+  const body = req.body;
+  const dateKey = body?.dateKey;
+  const rounds = body?.rounds;
+  const now = Date.now();
+  const acceptedDateKeys = [
+    getEasternDateKey(new Date(now)),
+    getEasternDateKey(new Date(now - MIDNIGHT_GRACE_MS))
+  ];
+  if (!dateKey || !acceptedDateKeys.includes(dateKey)) {
+    return res.status(400).json({ error: "Submission must be for the current daily date" });
+  }
+  if (!Array.isArray(rounds)) {
+    return res.status(400).json({ error: "rounds must be an array" });
+  }
+  const cities = buildDailyChallengeCities(allCities, dateKey);
+  if (rounds.length !== cities.length) {
+    return res.status(400).json({ error: `Expected ${cities.length} rounds` });
   }
   const authHeader = req.headers.authorization ?? "";
   const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : "";
@@ -3686,24 +3705,18 @@ async function handler(req, res) {
     return res.status(401).json({ error: "Invalid session" });
   }
   const userId = userData.user.id;
-  const body = req.body;
-  const dateKey = body?.dateKey;
-  const rounds = body?.rounds;
-  if (!dateKey || dateKey !== getEasternDateKey()) {
-    return res.status(400).json({ error: "Submission must be for the current daily date" });
-  }
-  if (!Array.isArray(rounds)) {
-    return res.status(400).json({ error: "rounds must be an array" });
-  }
-  const cities = buildDailyChallengeCities(allCities, dateKey);
-  if (rounds.length !== cities.length) {
-    return res.status(400).json({ error: `Expected ${cities.length} rounds` });
+  if (rounds.every((r) => typeof r?.cityName === "string")) {
+    const mismatch = cities.findIndex((c, i) => rounds[i].cityName !== c.name);
+    if (mismatch !== -1) {
+      console.warn("submit-daily: stale client, city mismatch", { dateKey, round: mismatch });
+      return res.status(409).json({ error: "stale_client" });
+    }
   }
   const verifiedRounds = cities.map((city, i) => {
-    const raw = Number(rounds[i]?.elapsedSeconds);
-    const elapsed = Number.isFinite(raw) ? Math.min(Math.max(raw, 0), ROUND_DURATION) : ROUND_DURATION;
-    const rawWrong = Number(rounds[i]?.wrongGuesses);
-    const wrongGuesses = Number.isFinite(rawWrong) && rawWrong > 0 ? Math.floor(rawWrong) : 0;
+    const raw = rounds[i]?.elapsedSeconds;
+    const elapsed = typeof raw === "number" && Number.isFinite(raw) ? Math.min(Math.max(raw, 0), ROUND_DURATION) : ROUND_DURATION;
+    const rawWrong = rounds[i]?.wrongGuesses;
+    const wrongGuesses = typeof rawWrong === "number" && Number.isFinite(rawWrong) && rawWrong > 0 ? Math.floor(rawWrong) : 0;
     const score = scoreRound(elapsed, city.difficulty, wrongGuesses);
     return { difficulty: city.difficulty, elapsedSeconds: elapsed, wrongGuesses, score };
   });

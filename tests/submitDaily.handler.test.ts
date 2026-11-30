@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import citiesV2Json from '../src/Cities_v2.json'
 import type { CityWithPoints } from '../src/utils/mapboxUtils'
 import { buildDailyChallengeCities } from '../src/utils/dailyChallenge'
@@ -42,7 +42,9 @@ async function call(body: unknown, { method = 'POST', token = 'jwt' }: { method?
   return { status, json }
 }
 
-const rounds = (...r: { elapsedSeconds: unknown; wrongGuesses?: unknown }[]) => ({ dateKey: TODAY, rounds: r })
+const rounds = (...r: { elapsedSeconds: unknown; wrongGuesses?: unknown; cityName?: unknown }[]) => ({ dateKey: TODAY, rounds: r })
+const five = (extra: { elapsedSeconds?: unknown } = {}) => Array.from({ length: 5 }, () => ({ elapsedSeconds: 5, ...extra }))
+const names = buildDailyChallengeCities(citiesV2Json as CityWithPoints[], TODAY).map(c => c.name)
 
 describe('submit-daily handler', () => {
   it('re-scores every round itself and stores only its own numbers', async () => {
@@ -82,7 +84,7 @@ describe('submit-daily handler', () => {
 
   it.each([
     ['a non-POST request', { method: 'GET' }, rounds(), 405],
-    ['a missing token', { token: null }, rounds(), 401],
+    ['a missing token', { token: null }, rounds(...five()), 401],
     ['another day', {}, { dateKey: '2026-11-16', rounds: [] }, 400],
     ['rounds that are not an array', {}, { dateKey: TODAY, rounds: 'nope' }, 400],
     ['the wrong number of rounds', {}, rounds({ elapsedSeconds: 1 }), 400],
@@ -93,14 +95,78 @@ describe('submit-daily handler', () => {
 
   it('rejects an invalid session', async () => {
     getUser.mockResolvedValue({ data: { user: null }, error: { message: 'bad jwt' } })
-    expect((await call(rounds())).status).toBe(401)
+    expect((await call(rounds(...five()))).status).toBe(401)
     expect(rpc).not.toHaveBeenCalled()
   })
 
   it('reports a failed write as a 500', async () => {
     rpc.mockResolvedValue({ data: null, error: { message: 'duplicate key' } })
     vi.spyOn(console, 'error').mockImplementation(() => {})
-    const five = Array.from({ length: 5 }, () => ({ elapsedSeconds: 5 }))
-    expect((await call(rounds(...five))).status).toBe(500)
+    expect((await call(rounds(...five()))).status).toBe(500)
+  })
+
+  it('does a bad payload check before calling Supabase Auth', async () => {
+    for (const body of [rounds(), { dateKey: '2026-11-16', rounds: five() }, { dateKey: TODAY, rounds: 'nope' }]) {
+      expect((await call(body)).status).toBe(400)
+    }
+    expect(getUser).not.toHaveBeenCalled()
+  })
+
+  describe('stale client detection', () => {
+    const named = (list: unknown[]) => rounds(...list.map(cityName => ({ elapsedSeconds: 5, cityName })))
+
+    it('accepts matching city names', async () => {
+      expect((await call(named(names))).status).toBe(200)
+      expect(rpc).toHaveBeenCalledTimes(1)
+    })
+
+    it('answers 409 stale_client without writing on a mismatch', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const wrong = [...names]
+      wrong[2] = 'Not A Real City'
+      const { status, json } = await call(named(wrong))
+      expect(status).toBe(409)
+      expect(json).toEqual({ error: 'stale_client' })
+      expect(rpc).not.toHaveBeenCalled()
+    })
+
+    it('scores as before when names are absent', async () => {
+      expect((await call(rounds(...five()))).status).toBe(200)
+      expect(rpc).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('midnight grace window', () => {
+    const YESTERDAY = '2026-11-16'
+    const yesterdayRun = { dateKey: YESTERDAY, rounds: five() }
+    afterEach(() => { vi.setSystemTime(new Date(`${TODAY}T17:00:00Z`)) })
+
+    it("accepts yesterday's key for the first 15 minutes after midnight Eastern", async () => {
+      vi.setSystemTime(new Date(`${TODAY}T05:10:00Z`)) // 00:10 EST
+      expect((await call(yesterdayRun)).status).toBe(200)
+      // The row is stamped with the day that was played, scored against that day's cities.
+      expect(rpc.mock.calls[0][1].p_date_key).toBe(YESTERDAY)
+    })
+
+    it('rejects it once the grace period is over', async () => {
+      vi.setSystemTime(new Date(`${TODAY}T05:20:00Z`)) // 00:20 EST
+      expect((await call(yesterdayRun)).status).toBe(400)
+      expect(rpc).not.toHaveBeenCalled()
+    })
+  })
+
+  it('scores a null or missing elapsedSeconds as a timeout, not an instant guess', async () => {
+    const { status, json } = await call(rounds(
+      { elapsedSeconds: null },
+      {} as { elapsedSeconds: unknown },
+      { elapsedSeconds: NaN }, // what JSON.stringify(NaN) sends: null
+      { elapsedSeconds: '3' },
+      { elapsedSeconds: 5, wrongGuesses: null },
+    ))
+    expect(status).toBe(200)
+    const p = rpc.mock.calls[0][1].p_rounds
+    expect(p.map((r: { elapsedSeconds: number }) => r.elapsedSeconds)).toEqual([30, 30, 30, 30, 5])
+    expect(p.map((r: { score: number }) => r.score)).toEqual([0, 0, 0, 0, 850 * MULT[difficulties[4]]])
+    expect(json.totalScore).toBe(850 * MULT[difficulties[4]])
   })
 })

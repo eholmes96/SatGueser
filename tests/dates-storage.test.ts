@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { daysBetween, getEasternDateKey, previousDateKey } from '../src/utils/easternDate'
-import { getDailyChallengeStorage, getTodayStatus, recordCompletion, resetDailyChallengeStorage } from '../src/utils/dailyChallengeStorage'
+import { getDailyChallengeStorage, getTodayStatus, recordCompletion, resetDailyChallengeStorage, saveStreak } from '../src/utils/dailyChallengeStorage'
 import { getHighScore, highScoreKey, recordHighScore } from '../src/utils/highScores'
 
 describe('Eastern date keys', () => {
@@ -59,6 +59,37 @@ describe('daily completion record', () => {
     expect(getDailyChallengeStorage().streak).toBe(0)
     localStorage.setItem('satgueser.dailyChallenge.v1', JSON.stringify({ version: 99, streak: 50 }))
     expect(getDailyChallengeStorage().streak).toBe(0)
+  })
+
+  it('survives a failed localStorage write and still returns the record', () => {
+    const setItem = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+      throw new Error('QuotaExceededError')
+    })
+    try {
+      const updated = recordCompletion('2026-11-01', run(100))
+      expect(updated).toMatchObject({ streak: 1, lastCompleted: { dateKey: '2026-11-01', totalScore: 100 } })
+      expect(() => saveStreak(7)).not.toThrow()
+    } finally {
+      setItem.mockRestore()
+    }
+    expect(getTodayStatus('2026-11-01').completed).toBe(false) // nothing was saved
+  })
+
+  it('saves the server streak without touching the completion record', () => {
+    recordCompletion('2026-11-01', run(100))
+    saveStreak(6)
+    expect(getDailyChallengeStorage()).toMatchObject({ streak: 6, lastCompleted: { dateKey: '2026-11-01', totalScore: 100 } })
+    saveStreak(-1)
+    saveStreak(2.5)
+    saveStreak(NaN)
+    expect(getDailyChallengeStorage().streak).toBe(6)
+    // The next consecutive day builds on the saved streak.
+    expect(recordCompletion('2026-11-02', run(200)).streak).toBe(7)
+  })
+
+  it('does not count an earlier day as completed today', () => {
+    recordCompletion('2026-11-01', run(100))
+    expect(getTodayStatus('2026-11-02')).toEqual({ completed: false, record: undefined })
   })
 
   it('can be reset', () => {

@@ -16,24 +16,31 @@ export async function fetchServerHighScore(
 ): Promise<number | null> {
   if (!supabase) return null
 
-  const { data: { session } } = await supabase.auth.getSession()
-  if (!session) return null
+  // The caller chains a .then on this, so it must never reject: a rejection
+  // would skip the high-score banner and the local best update entirely.
+  try {
+    const { data: { session } } = await supabase.auth.getSession()
+    if (!session) return null
 
-  // Daily Challenge has no difficulty tiers and is validated server-side in
-  // daily_results; every other mode's best lives in game_results. Both tables
-  // are owner-selectable under RLS, so no explicit user_id filter is needed.
-  const query = mode === 'daily'
-    ? supabase.from('daily_results').select('total_score')
-    : supabase.from('game_results').select('total_score').eq('mode', mode).eq('difficulty', difficulty)
+    // Daily Challenge has no difficulty tiers and is validated server-side in
+    // daily_results; every other mode's best lives in game_results. Both tables
+    // are owner-selectable under RLS, so no explicit user_id filter is needed.
+    const query = mode === 'daily'
+      ? supabase.from('daily_results').select('total_score')
+      : supabase.from('game_results').select('total_score').eq('mode', mode).eq('difficulty', difficulty)
 
-  const { data, error } = await query
-    .order('total_score', { ascending: false })
-    .limit(1)
-    .maybeSingle()
+    const { data, error } = await query
+      .order('total_score', { ascending: false })
+      .limit(1)
+      .maybeSingle()
 
-  if (error) {
-    console.warn('fetchServerHighScore: query failed', error.message)
+    if (error) {
+      console.warn('fetchServerHighScore: query failed', error.message)
+      return null
+    }
+    return data ? data.total_score : 0
+  } catch (err) {
+    console.warn('fetchServerHighScore: request failed', err)
     return null
   }
-  return data ? data.total_score : 0
 }
