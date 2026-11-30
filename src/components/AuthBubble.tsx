@@ -23,7 +23,7 @@ function isValidEmail(value: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)
 }
 
-export function AuthBubble({ onNavigate }: { onNavigate: (path: string) => void }) {
+export function AuthBubble({ onNavigate, hideBlogLink = false }: { onNavigate: (path: string) => void; hideBlogLink?: boolean }) {
   const [session, setSession] = useState<Session | null>(null)
   const [popup, setPopup] = useState<Popup>('closed')
   const [menuOpen, setMenuOpen] = useState(false)
@@ -75,13 +75,24 @@ export function AuthBubble({ onNavigate }: { onNavigate: (path: string) => void 
     setPopup('sent')
   }, [email, sending])
 
+  // Local scope: signs out this device only (the default 'global' scope would
+  // sign the player out everywhere). On failure (e.g. offline) the menu stays
+  // open with the error shown, since the player is still signed in.
+  const [signOutError, setSignOutError] = useState<string | null>(null)
   const signOut = useCallback(async () => {
+    if (!supabase) return
+    setSignOutError(null)
+    const { error } = await supabase.auth.signOut({ scope: 'local' })
+    if (error) { setSignOutError(error.message); return }
     setMenuOpen(false)
-    if (supabase) await supabase.auth.signOut()
   }, [])
 
   const userEmail = session?.user.email ?? ''
   const initial = userEmail.charAt(0).toUpperCase() || '?'
+
+  // In a guest-only build (no Supabase) Blog is the menu's only item, so with
+  // it hidden mid-game the bubble would open an empty menu — hide it instead.
+  if (hideBlogLink && !isSupabaseConfigured) return null
 
   return (
     <>
@@ -89,7 +100,7 @@ export function AuthBubble({ onNavigate }: { onNavigate: (path: string) => void 
           be reachable by signed-out visitors (and guest-only builds with no
           Supabase configured at all), not just an "email popup" shortcut. */}
       <button
-        onClick={() => setMenuOpen(o => !o)}
+        onClick={() => { setSignOutError(null); setMenuOpen(o => !o) }}
         aria-label={session ? 'Account' : isSupabaseConfigured ? 'Sign in' : 'Menu'}
         style={{
           position: 'fixed',
@@ -146,13 +157,16 @@ export function AuthBubble({ onNavigate }: { onNavigate: (path: string) => void 
               boxShadow: '0 8px 24px rgba(0,0,0,0.5)',
             }}
           >
-            <button
-              onClick={() => { setMenuOpen(false); onNavigate('/blog') }}
-              role="menuitem"
-              style={{ ...menuItemStyle, color: '#e5e5e5' }}
-            >
-              Blog
-            </button>
+            {/* Hidden mid-round: opening the blog unmounts the game and loses it. */}
+            {!hideBlogLink && (
+              <button
+                onClick={() => { setMenuOpen(false); onNavigate('/blog') }}
+                role="menuitem"
+                style={{ ...menuItemStyle, color: '#e5e5e5' }}
+              >
+                Blog
+              </button>
+            )}
 
             {isSupabaseConfigured && session && (
               <>
@@ -167,6 +181,7 @@ export function AuthBubble({ onNavigate }: { onNavigate: (path: string) => void 
                 <div style={{ padding: '0.5rem 0.6rem', fontSize: '0.72rem', color: '#9ca3af' }}>Signed in as</div>
                 <div style={{ padding: '0 0.6rem 0.5rem', fontSize: '0.85rem', color: '#e5e5e5', wordBreak: 'break-all' }}>{userEmail}</div>
                 <button onClick={signOut} role="menuitem" style={menuItemStyle}>Sign out</button>
+                {signOutError && <div style={{ ...errorStyle, padding: '0 0.6rem 0.4rem' }}>{signOutError}</div>}
               </>
             )}
 

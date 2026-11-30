@@ -10,6 +10,7 @@ import { DifficultyBadge } from './components/DifficultyBadge'
 import { secondaryButtonStyle, primaryButtonLargeStyle, primaryButtonCompactStyle, primaryButtonWideStyle } from './components/buttonStyles'
 import { US_CITIES } from './data/usCities'
 import { GLOBAL_CITIES } from './data/globalCities'
+import { DAILY_CITIES } from './data/dailyCities'
 import { ISLAND_NAMES } from './utils/islands'
 import { buildShareText } from './utils/dailyChallenge'
 import { buildDirectionalHint } from './utils/geo'
@@ -18,9 +19,7 @@ import { DIFFICULTY_CONFIG, DIFFICULTY_SCORE_MULTIPLIER, getDifficulties, getDif
 import { AIRPORT_SUGGESTIONS } from './utils/airports'
 import { ROUND_DURATION, WRONG_GUESS_PENALTY_SECONDS } from './utils/scoring'
 
-const DAILY_CITIES = [...US_CITIES, ...GLOBAL_CITIES]
-
-// Airports is intentionally excluded from DAILY_CITIES above — it never
+// Airports is intentionally excluded from DAILY_CITIES (data/dailyCities.ts) — it never
 // joins the Daily Challenge pool. Its autocomplete pool (built in
 // utils/airports.ts) ranks an IATA code match above any city-name match,
 // which ranks above any airport-name match, globally across all entries
@@ -38,6 +37,19 @@ const SUGGESTION_POOLS: Record<GameMode, SuggestionPool> = {
   islands: ISLAND_NAMES,
   airports: AIRPORT_SUGGESTIONS,
 }
+
+// Guess-input placeholder per mode (the e2e tests find the input by /Type a/).
+const INPUT_PLACEHOLDERS: Record<GameMode, string> = {
+  daily: 'Type a city name…',
+  us: 'Type a city name…',
+  global: 'Type a city name…',
+  islands: 'Type an island name…',
+  airports: 'Type an airport, city or code…',
+}
+
+// Owner's diagnostic tool: add ?debug to the URL to surface map errors on
+// screen and show MapReveal's debug readout. Read once — never on for players.
+const DEBUG_ENABLED = new URLSearchParams(window.location.search).has('debug')
 
 type TitleMode = 'idle' | 'difficulty' | 'hiding' | 'gone'
 
@@ -89,7 +101,7 @@ const hintButtonStyle = (disabled: boolean): React.CSSProperties => ({
   whiteSpace: 'nowrap',
 })
 
-function App() {
+function App({ onGameActiveChange }: { onGameActiveChange?: (active: boolean) => void } = {}) {
   const { state, startGame, startTimer, selectDifficulty, startDailyChallenge, submitGuess, nextRound, dailyStatus, isNewHighScore } = useGameState()
   const activeCity = state.cities[state.activeCityIndex]
   // The bar tracks the score clock, so it drops on each penalized wrong guess
@@ -121,13 +133,24 @@ function App() {
 
   // Shared by the daily game-over screen and the pre-game recap card.
   const [copied, setCopied] = useState(false)
-  const handleCopyResult = useCallback(() => {
+  const [copyFailed, setCopyFailed] = useState(false)
+  const copyTimeoutRef = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const handleCopyResult = useCallback(async () => {
     if (!dailyStatus.record) return
     const text = buildShareText(dailyStatus.record.dateKey, dailyStatus.record, dailyStatus.streak)
-    navigator.clipboard.writeText(text)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1500)
+    let ok = true
+    try {
+      await navigator.clipboard.writeText(text)
+    } catch {
+      ok = false
+    }
+    // Re-click restarts the 1.5s label reset instead of stacking timeouts.
+    clearTimeout(copyTimeoutRef.current)
+    setCopied(ok)
+    setCopyFailed(!ok)
+    copyTimeoutRef.current = setTimeout(() => { setCopied(false); setCopyFailed(false) }, 1500)
   }, [dailyStatus.record, dailyStatus.streak])
+  useEffect(() => () => clearTimeout(copyTimeoutRef.current), [])
 
   // Title stays visible (shrunk above the difficulty picker) until the game
   // actually starts, at which point it animates up and away.
@@ -185,18 +208,28 @@ function App() {
   useEffect(() => {
     if (state.phase !== 'roundResult') return
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Enter') {
-        e.preventDefault()
-        nextRound()
-      }
+      if (e.key !== 'Enter' || e.repeat || e.defaultPrevented) return
+      // Leave Enter to whatever owns it: form fields and focused buttons
+      // (the sign-in popup's email box, menu items) and open dialogs/menus.
+      // Plain Enter with focus on the page body still advances.
+      const target = e.target instanceof Element ? e.target : null
+      if (target?.closest('input, textarea, select, button, [contenteditable=""], [contenteditable="true"], [role="dialog"], [role="menu"]')) return
+      e.preventDefault()
+      nextRound()
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [state.phase, nextRound])
 
-  // Temporary diagnostics — surfaces map/round errors on screen so a stuck
-  // round can be reported with an actual message instead of "nothing happened".
+  // Owner diagnostics (?debug only) — surfaces map/round errors on screen so a
+  // stuck round can be reported with an actual message. Without the param the
+  // errors are ignored here and no debug UI appears.
   const [mapError, setMapError] = useState<string | null>(null)
+
+  // Tells Root a round is in progress so it can hide the account menu's blog
+  // link (navigating to the blog unmounts App and loses the game).
+  const gameActive = state.phase === 'playing' || state.phase === 'roundResult'
+  useEffect(() => { onGameActiveChange?.(gameActive) }, [gameActive, onGameActiveChange])
 
   const showMap = state.phase === 'playing' || state.phase === 'roundResult' || state.phase === 'gameOver'
   const showTopBar = state.phase === 'playing' || state.phase === 'roundResult'
@@ -227,8 +260,8 @@ function App() {
           roundToken={roundToken}
           duration={ROUND_DURATION * 1000}
           onRoundStart={startTimer}
-          onError={setMapError}
-          debug={!!mapError}
+          onError={DEBUG_ENABLED ? setMapError : undefined}
+          debug={DEBUG_ENABLED}
         />
       </div>
 
@@ -263,7 +296,7 @@ function App() {
         </button>
       )}
 
-      {mapError && (
+      {DEBUG_ENABLED && mapError && (
         <div style={{
           position: 'absolute',
           top: 8,
@@ -290,7 +323,10 @@ function App() {
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',
-          justifyContent: 'center',
+          // Scrollable on short screens; vertical centring comes from auto
+          // margins on the first/last child (justify-content would clip the
+          // top of content taller than the screen, e.g. the Daily recap).
+          overflowY: 'auto',
           gap: titleMode === 'difficulty' ? '2.5rem' : '2rem',
           transform: titleMode === 'hiding' ? 'translateY(-100px)' : 'translateY(0)',
           opacity: titleMode === 'hiding' ? 0 : 1,
@@ -302,6 +338,8 @@ function App() {
             fontWeight: 800,
             color: '#fff',
             margin: 0,
+            marginTop: 'auto',
+            flex: '0 0 auto',
             letterSpacing: '-0.03em',
             textShadow: '0 2px 24px rgba(0,0,0,0.6)',
             transition: 'font-size 0.5s ease',
@@ -312,14 +350,14 @@ function App() {
           {titleMode === 'idle' && (
             <button
               onClick={startGame}
-              style={primaryButtonLargeStyle}
+              style={{ ...primaryButtonLargeStyle, marginBottom: 'auto', flex: '0 0 auto' }}
             >
               Start Game
             </button>
           )}
 
           {titleMode === 'difficulty' && (
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '2rem' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '2rem', marginBottom: 'auto', flex: '0 0 auto' }}>
               <div style={{
                 display: 'flex',
                 flexWrap: 'wrap',
@@ -365,6 +403,7 @@ function App() {
                     streak={dailyStatus.streak}
                     onCopy={handleCopyResult}
                     copied={copied}
+                    copyFailed={copyFailed}
                   />
                 ) : (
                   <button
@@ -444,7 +483,12 @@ function App() {
         flex: '0 0 auto',
         display: 'flex',
         justifyContent: 'center',
-        paddingTop: showTopBar ? '1.25rem' : 0,
+        // On phones (< 600px) the bar is nearly full width and would sit under
+        // the absolute × exit button (top 1rem + 36px), so drop it below the
+        // button. The clamp is a media-query-free switch: (600px - 100vw) is
+        // hugely positive on narrow screens (-> 3.5rem) and negative on wide
+        // ones (-> the usual 1.25rem), leaving desktop unchanged.
+        paddingTop: showTopBar ? 'clamp(1.25rem, calc((600px - 100vw) * 1000), 3.5rem)' : 0,
         pointerEvents: 'none',
       }}>
         {showTopBar && (
@@ -532,6 +576,7 @@ function App() {
               <CityGuessInput
                 onSubmit={handleGuess}
                 citySuggestions={SUGGESTION_POOLS[state.mode ?? 'us']}
+                placeholder={INPUT_PLACEHOLDERS[state.mode ?? 'us']}
               />
               {activeCity?.hints && activeCity.hints.length > 0 && (
                 <button
@@ -550,12 +595,13 @@ function App() {
 
       {/* Round result card */}
       {state.phase === 'roundResult' && activeCity && (
+        // Scrollable on short screens; the card centres via margin: 'auto'
+        // (flex centring would clip the top of a card taller than the screen).
         <div style={{
           position: 'absolute',
           inset: 0,
           display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
+          overflowY: 'auto',
           background: 'rgba(0,0,0,0.45)',
         }}>
           <div style={{
@@ -568,7 +614,12 @@ function App() {
             flexDirection: 'column',
             alignItems: 'center',
             gap: '0.6rem',
-            minWidth: 300,
+            // Content-box sizing, as before: at least 300px of content on
+            // desktop, capped on phones so content + 2 × 2.75rem padding stays
+            // inside a 1rem screen margin.
+            minWidth: 'min(300px, calc(100vw - 7.5rem))',
+            maxWidth: 'calc(100vw - 7.5rem)',
+            margin: 'auto',
             textAlign: 'center',
           }}>
             <span style={{
@@ -603,12 +654,13 @@ function App() {
 
       {/* Game over overlay */}
       {state.phase === 'gameOver' && (
+        // Scrollable on short screens; the card centres via margin: 'auto'
+        // (flex centring would clip the top of a card taller than the screen).
         <div style={{
           position: 'absolute',
           inset: 0,
           display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
+          overflowY: 'auto',
           background: 'rgba(0,0,0,0.75)',
         }}>
           <div style={{
@@ -621,7 +673,12 @@ function App() {
             flexDirection: 'column',
             alignItems: 'center',
             gap: '1rem',
-            minWidth: 340,
+            // Content-box sizing, as before: at least 340px of content on
+            // desktop, capped on phones so content + 2 × 2.5rem padding stays
+            // inside a 1rem screen margin.
+            minWidth: 'min(340px, calc(100vw - 7rem))',
+            maxWidth: 'calc(100vw - 7rem)',
+            margin: 'auto',
           }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
               <h2 style={{ margin: 0, fontSize: '1.5rem', fontWeight: 700, color: '#fff' }}>
@@ -686,7 +743,7 @@ function App() {
             {state.mode === 'daily' ? (
               <div style={{ display: 'flex', gap: '0.75rem' }}>
                 <button onClick={handleCopyResult} style={secondaryButtonStyle}>
-                  {copied ? 'Copied!' : 'Copy Result'}
+                  {copied ? 'Copied!' : copyFailed ? "Couldn't copy" : 'Copy Result'}
                 </button>
                 <button onClick={startGame} style={primaryButtonCompactStyle}>
                   Back to Menu

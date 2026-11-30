@@ -12,6 +12,8 @@ import { getGuessCoords } from '../src/utils/guessCoords'
 import { getSuggestions } from '../src/utils/suggestionMatching'
 import { normalize } from '../src/utils/textUtils'
 import { ROUNDS_PER_GAME } from '../src/hooks/useGameState'
+import { DAILY_CITIES } from '../src/data/dailyCities'
+import { dedupeCitiesByCanonicalKey } from '../src/utils/dailyChallenge'
 
 const cities = citiesV2Json as CityWithPoints[]
 const POOLS: Record<Mode, CityWithPoints[]> = {
@@ -92,5 +94,24 @@ describe('airports', () => {
     const codes = AIRPORT_SUGGESTIONS.map(e => e.display.match(/\(([A-Z]{3})\)$/)![1])
     expect(new Set(codes).size).toBe(codes.length)
     expect(busiestExtraJson.length).toBeGreaterThan(0)
+  })
+})
+
+describe('Daily autocomplete pool', () => {
+  const drawable = dedupeCitiesByCanonicalKey(cities.filter(c => c.mode === 'us' || c.mode === 'global'))
+  const drawableNames = new Set(drawable.map(c => c.displayName))
+  const dropped = cities.filter(c => (c.mode === 'us' || c.mode === 'global') && !drawableNames.has(c.displayName))
+
+  it('contains every displayName the Daily can draw', () => {
+    for (const c of drawable) expect(DAILY_CITIES, c.displayName).toContain(c.displayName)
+  })
+
+  it('contains none of the deduped "-global" twins', () => {
+    expect(dropped.length).toBeGreaterThan(0)
+    for (const c of dropped) expect(DAILY_CITIES, c.displayName).not.toContain(c.displayName)
+  })
+
+  it('has coordinates for every entry', () => {
+    for (const name of DAILY_CITIES) expect(getGuessCoords(name), name).not.toBeNull()
   })
 })

@@ -112,11 +112,19 @@ export function StatsPage({ onClose }: { onClose: () => void }) {
         <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '2rem' }}>
           <div style={{
             display: 'flex',
+            // Wraps on phones (same fix as the main menu's mode selector in
+            // App.tsx) so no tab is clipped off the edge.
+            flexWrap: 'wrap',
+            justifyContent: 'center',
             gap: '0.25rem',
+            rowGap: 4,
+            maxWidth: 'calc(100vw - 2rem)',
+            boxSizing: 'border-box',
             background: 'rgba(255,255,255,0.06)',
             border: '1px solid rgba(255,255,255,0.12)',
             padding: 4,
-            borderRadius: 999,
+            // Full pill on one row; a rounded rect once it wraps.
+            borderRadius: 22,
           }}>
             {TABS.map(t => (
               <button
@@ -128,6 +136,7 @@ export function StatsPage({ onClose }: { onClose: () => void }) {
                   fontWeight: 700,
                   textTransform: 'uppercase',
                   letterSpacing: '0.06em',
+                  whiteSpace: 'nowrap',
                   borderRadius: 999,
                   border: 'none',
                   cursor: 'pointer',
