@@ -87,7 +87,7 @@
     "lists": ["populated"],
     "startZoom": 8,
     "endZoom": 6,
-    "hints": ["Known as the Emerald Isle", "Divided between the Republic of Ireland and Northern Ireland"],
+    "hints": ["Known as the Emerald Isle", "Shared by an EU republic and part of the United Kingdom"],
     "points": [{ "label": "Center", "lat": 53.1, "lng": -8.0 }]
   },
   {
@@ -152,7 +152,7 @@
     "lists": ["biggest"],
     "startZoom": 7,
     "endZoom": 4,
-    "hints": ["Second-largest island in the world", "Divided between Indonesia and Papua New Guinea"],
+    "hints": ["Second-largest island in the world", "Split between Indonesia and an independent Pacific nation"],
     "points": [{ "label": "Center", "lat": -5.3, "lng": 141.0 }]
   },
   {
@@ -347,7 +347,7 @@
     "lists": ["notable"],
     "startZoom": 9,
     "endZoom": 5,
-    "hints": ["Heart-shaped island south of mainland Australia", "Known for pristine wilderness and Tasmanian devils"],
+    "hints": ["Heart-shaped island south of mainland Australia", "Home to a snarling carnivorous marsupial found nowhere else in the wild"],
     "points": [{ "label": "Center", "lat": -42.0, "lng": 146.8 }]
   },
   {
@@ -425,7 +425,7 @@
     "lists": ["notable"],
     "startZoom": 10,
     "endZoom": 5,
-    "hints": ["British archipelago in the South Atlantic", "Site of the 1982 Falklands War"],
+    "hints": ["British archipelago in the South Atlantic", "Fought over by Argentina and the UK in 1982"],
     "points": [{ "label": "Center", "lat": -51.75, "lng": -59.5 }]
   },
   {
