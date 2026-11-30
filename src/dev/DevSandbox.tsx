@@ -279,7 +279,10 @@ function DevMapView({ city, onExit }: { city: SandboxEntry; onExit: () => void }
     const fullSpan = startZoomRef.current - endZoomRef.current
     legStartZoomRef.current = from
     legEndZoomRef.current = to
-    legDurationRef.current = fullSpan === 0 ? LEG_DURATION : LEG_DURATION * Math.abs(to - from) / fullSpan
+    // Absolute span: the end zoom can be set above the start zoom, and a signed
+    // span would make the duration negative so t never reaches 1 (frozen zoom).
+    const absSpan = Math.abs(fullSpan)
+    legDurationRef.current = absSpan === 0 ? LEG_DURATION : LEG_DURATION * Math.abs(to - from) / absSpan
     legStartRef.current = null
     cancelAnimationFrame(rafRef.current)
     rafRef.current = requestAnimationFrame(tick)

@@ -9,6 +9,11 @@ mapboxgl.accessToken = MAPBOX_TOKEN
 // timer/zoom animation begins — replaces the old full-image preload wait.
 const SETTLE_DELAY = 500
 
+const STYLE_URL = 'mapbox://styles/mapbox/satellite-v9'
+
+// Hosts whose failures never affect the imagery (telemetry pings).
+const BENIGN_ERROR_HOSTS = ['events.mapbox.com']
+
 interface MapRevealProps {
   city: City | undefined
   // Incremented by the parent exactly once per round start. The map is a
@@ -48,6 +53,10 @@ export const MapReveal = memo(function MapReveal({ city, roundToken, duration = 
   // this gets its own message with no Retry button, distinct from transient
   // load failures.
   const [tokenRestricted, setTokenRestricted] = useState(false)
+  // Set when the map can't be constructed at all (no token, or no WebGL).
+  // Rendering a card instead keeps the rest of the app (menus, blog, account
+  // bubble) alive — an uncaught throw here would blank the whole React tree.
+  const [mapUnavailable, setMapUnavailable] = useState<'no-token' | 'no-webgl' | null>(null)
 
   const cityRef = useRef(city)
   useEffect(() => { cityRef.current = city }, [city])
@@ -61,23 +70,42 @@ export const MapReveal = memo(function MapReveal({ city, roundToken, duration = 
   useEffect(() => {
     if (!containerRef.current) return
 
-    const map = new mapboxgl.Map({
-      container: containerRef.current,
-      style: 'mapbox://styles/mapbox/satellite-v9',
-      center: [0, 20],
-      zoom: 1,
-      attributionControl: false,
-      interactive: false,
-      dragPan: false,
-      scrollZoom: false,
-      boxZoom: false,
-      dragRotate: false,
-      keyboard: false,
-      doubleClickZoom: false,
-      touchZoomRotate: false,
+    let map: mapboxgl.Map
+    try {
+      // mapboxgl throws synchronously for a missing token, and for browsers
+      // without WebGL (or with it blocked/disabled).
+      if (!MAPBOX_TOKEN) throw new Error('An API access token is required')
+      map = new mapboxgl.Map({
+        container: containerRef.current,
+        style: STYLE_URL,
+        center: [0, 20],
+        zoom: 1,
+        attributionControl: false,
+        interactive: false,
+        dragPan: false,
+        scrollZoom: false,
+        boxZoom: false,
+        dragRotate: false,
+        keyboard: false,
+        doubleClickZoom: false,
+        touchZoomRotate: false,
+      })
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      if (import.meta.env.DEV) console.debug('MAP_INIT_FAILED', err)
+      setMapUnavailable(/access token/i.test(message) ? 'no-token' : 'no-webgl')
+      return
+    }
+    // Bottom-left (beside the Mapbox logo): the account bubble sits fixed at
+    // the bottom-right and would cover a bottom-right attribution "i" button,
+    // which Mapbox's terms require to stay visible.
+    map.addControl(new mapboxgl.AttributionControl({ compact: true }), 'bottom-left')
+    map.once('load', () => {
+      styleReadyRef.current = true
+      // A pre-load error card may be showing from a transient failure.
+      setLoadError(false)
+      setTokenRestricted(false)
     })
-    map.addControl(new mapboxgl.AttributionControl({ compact: true }), 'bottom-right')
-    map.once('load', () => { styleReadyRef.current = true })
     map.on('error', (e) => {
       // AbortError fires for routine canceled tile fetches (e.g. the camera
       // moved again before a previous request finished) — not a real failure.
@@ -88,16 +116,35 @@ export const MapReveal = memo(function MapReveal({ city, roundToken, duration = 
       // defensively rather than via `any`.
       const { status, url } = (e.error as { status?: number; url?: string } | undefined) ?? {}
 
-      // The map instance also fires 'error' for requests that have nothing to
-      // do with the visible satellite imagery — most notably Mapbox's
-      // background telemetry ping, which can independently 403 without the
-      // actual tiles being affected at all. Scoping to the satellite tile
-      // endpoint (the only tile source this app uses) avoids a background
-      // request's unrelated failure blocking the round with a false "this
-      // domain isn't allowed" error.
+      // Background telemetry can independently fail (e.g. 403) without the
+      // imagery being affected at all, at any point — always benign.
+      if (url && BENIGN_ERROR_HOSTS.some(h => url.includes(h))) {
+        if (import.meta.env.DEV) console.debug('MAP_ERR (ignored, benign host):', e.error?.message, url)
+        return
+      }
+
+      // Before the first 'load' the style/TileJSON/token itself is what failed:
+      // 'load' will never fire, so nothing else would ever tell the player.
+      // Treat every error as fatal until the style is ready.
       const isTileRequest = !!url && url.includes('/v4/mapbox.satellite/')
+      if (!styleReadyRef.current) {
+        onErrorRef.current?.(`MAP_ERR (pre-load): ${e.error?.message ?? 'unknown map error'}`)
+        if (status === 401 || status === 403) {
+          setTokenRestricted(true)
+        } else {
+          setLoadError(true)
+        }
+        return
+      }
+
+      // After load, the map instance also fires 'error' for requests that have
+      // nothing to do with the visible imagery (sprite/glyph fetches, etc.).
+      // Scoping to the satellite tile endpoint (the only tile source this app
+      // uses) avoids an unrelated failure blocking the round with a false
+      // "this domain isn't allowed" error. Ignored errors are not forwarded to
+      // onError — that surfaces to players as a diagnostics overlay.
       if (!isTileRequest) {
-        onErrorRef.current?.(`MAP_ERR (ignored, non-tile): ${e.error?.message ?? 'unknown map error'} url=${url ?? 'n/a'}`)
+        if (import.meta.env.DEV) console.debug('MAP_ERR (ignored, non-tile):', e.error?.message, url ?? 'n/a')
         return
       }
 
@@ -162,16 +209,21 @@ export const MapReveal = memo(function MapReveal({ city, roundToken, duration = 
       }, SETTLE_DELAY)
     }
 
+    // Kept so cleanup can remove it: otherwise two round starts before the
+    // first 'load' would leave two listeners and both would run beginRound.
+    let loadHandler: (() => void) | null = null
     if (styleReadyRef.current) {
       beginRound()
     } else {
-      map.once('load', () => {
+      loadHandler = () => {
         styleReadyRef.current = true
         beginRound()
-      })
+      }
+      map.once('load', loadHandler)
     }
 
     return () => {
+      if (loadHandler) map.off('load', loadHandler)
       cancelAnimationFrame(rafRef.current)
       clearTimeout(settleTimerRef.current)
     }
@@ -183,7 +235,12 @@ export const MapReveal = memo(function MapReveal({ city, roundToken, duration = 
     setLoadError(false)
     const map = mapRef.current
     const activeCity = cityRef.current
-    if (map && activeCity) {
+    if (map && !styleReadyRef.current) {
+      // The first load never completed, so there is no style to re-render:
+      // re-request it (a jumpTo would just repeat the same failed state).
+      setTokenRestricted(false)
+      map.setStyle(STYLE_URL)
+    } else if (map && activeCity) {
       map.jumpTo({ center: [activeCity.lng, activeCity.lat], zoom: map.getZoom() })
     }
   }, [])
@@ -202,8 +259,45 @@ export const MapReveal = memo(function MapReveal({ city, roundToken, duration = 
   }, [debug])
 
   return (
-    <div style={{ position: 'fixed', inset: 0, width: '100vw', height: '100vh', pointerEvents: 'none' }}>
+    // inset: 0 (not 100vh): on iOS, 100vh extends under the browser toolbar and
+    // would hide the bottom-left attribution/logo.
+    <div style={{ position: 'fixed', inset: 0, pointerEvents: 'none' }}>
       <div ref={containerRef} style={{ position: 'absolute', inset: 0 }} />
+      {mapUnavailable && (
+        // No full-screen backdrop and no pointer capture, unlike the load-error
+        // card: the rest of the UI (menus, blog, account) stays usable.
+        <div style={{
+          position: 'absolute',
+          inset: 0,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          zIndex: 1,
+        }}>
+          <div style={{
+            background: 'rgba(10,10,10,0.9)',
+            backdropFilter: 'blur(10px)',
+            WebkitBackdropFilter: 'blur(10px)',
+            borderRadius: 20,
+            padding: '2rem 2.5rem',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: '0.75rem',
+            maxWidth: 340,
+            textAlign: 'center',
+          }}>
+            <p style={{ margin: 0, fontSize: '1.15rem', fontWeight: 700, color: '#fff' }}>
+              {mapUnavailable === 'no-token' ? "The map isn't configured" : "Can't show the satellite map"}
+            </p>
+            <p style={{ margin: 0, fontSize: 13, color: '#aaa' }}>
+              {mapUnavailable === 'no-token'
+                ? 'This site is missing its Mapbox access token, so satellite imagery is unavailable.'
+                : "This browser couldn't start the map (WebGL is unavailable). Try another browser or device."}
+            </p>
+          </div>
+        </div>
+      )}
       {(loadError || tokenRestricted) && (
         <div style={{
           position: 'absolute',
@@ -270,7 +364,7 @@ export const MapReveal = memo(function MapReveal({ city, roundToken, duration = 
       {debug && (
         <div style={{
           position: 'absolute',
-          bottom: 8,
+          top: 8,
           left: 8,
           fontSize: 11,
           fontFamily: 'monospace',
