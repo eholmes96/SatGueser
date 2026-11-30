@@ -44,7 +44,7 @@ Five modes: Daily Challenge, US Cities, Global Cities, Islands, Airports.
 - **Airports** — per-airport zoom + hints like Islands; never in the Daily pool. Only mode with a 4th **Extreme** tier (`getDifficulties(mode)` in `difficultyConfig.ts` is the source of truth for which tiers a mode shows). Every tier needs ≥5 entries (`ROUNDS_PER_GAME`) or the game breaks.
 
 ### Serverless API
-`/api/submit-daily` is pre-bundled from `functions-src/` by `scripts/build-api.mjs` so it can reuse app scoring code without Vercel's per-file build choking on shared imports. It authenticates the player, re-derives the daily score server-side, and writes it with the service-role key.
+`/api/submit-daily` is pre-bundled from `functions-src/` by `scripts/build-api.mjs` so it can reuse app scoring code without Vercel's per-file build choking on shared imports. It authenticates the player, re-derives the daily score server-side, and writes it with the service-role key. It accepts yesterday's date for 15 minutes after midnight Eastern (a run that straddles midnight), and answers 409 `stale_client` if the client's round `cityName`s don't match the day's draw. Cheap payload checks run before the Supabase Auth call. The `submit_daily_run` RPC ignores a date no later than the one the streak already counts, so a late submission can't reset it.
 
 ### Supabase
 Schema, RLS policies, and leaderboard/submit functions live in `supabase/migrations/`. Leaderboard functions are security-definer and expose only display name + score — never email or raw round data.
@@ -58,7 +58,7 @@ Supabase grants EXECUTE on every new `public` function to `anon` and `authentica
 - Wrong guesses show live distance + compass direction to the answer
 
 ### `/dev` sandbox
-Not linked from the game UI. Lets you preview and tune per-city/island satellite zoom and map style, with a mode toggle (US Cities / Global / Islands / Airports) and per-tier grouping (Easy/Medium/Hard, plus Extreme for Airports and Undetermined for Islands; empty groups are hidden). Has a "Reset Daily Challenge" button for replaying without waiting for midnight rollover.
+Not linked from the game UI. (Separately, adding `?debug` to the game URL shows map errors and a live map/round readout; it's off for players.) Lets you preview and tune per-city/island satellite zoom and map style, with a mode toggle (US Cities / Global / Islands / Airports) and per-tier grouping (Easy/Medium/Hard, plus Extreme for Airports and Undetermined for Islands; empty groups are hidden). Has a "Reset Daily Challenge" button for replaying without waiting for midnight rollover.
 
 ### Blog
 Markdown-based Tips & Tricks at `/blog` — frontmatter + `marked`, same content-as-data-file pattern as city/island datasets.

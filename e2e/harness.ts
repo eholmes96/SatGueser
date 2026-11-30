@@ -33,7 +33,7 @@ export interface RoundPlan { displayName: string; typed: string; difficulty: Dif
 // Opens the game and starts a run in `mode`. With holdMap, the map's style
 // request is held until the returned releaseMap() is called, so the round
 // clock can't start (used to test guesses made before it does).
-export async function startRun(page: Page, mode: ModeKey, { holdMap = false } = {}) {
+export async function startRun(page: Page, mode: ModeKey, { holdMap = false, path = '/' } = {}) {
   let releaseMap = () => {}
   const mapReleased = holdMap ? new Promise<void>(resolve => { releaseMap = resolve }) : Promise.resolve()
 
@@ -44,7 +44,7 @@ export async function startRun(page: Page, mode: ModeKey, { holdMap = false } = 
     await mapReleased
     return route.fulfill({ contentType: 'application/json', body: JSON.stringify(EMPTY_STYLE) })
   })
-  await page.goto('/')
+  await page.goto(path)
   // The clock runs in real time until paused; a minute ahead leaves room for
   // a slow page load (nothing on the menu is time-sensitive).
   await page.clock.pauseAt(new Date(START.getTime() + 60_000))

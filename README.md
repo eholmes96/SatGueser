@@ -77,6 +77,35 @@ The `/api/submit-daily` function is pre-bundled from `functions-src/` into a sel
 
 No formal releases/tags yet — this is a running log of notable changes, most recent first.
 
+**2026-11-30 — Audit bug fixes**
+- Applied every bug fix from section 1 of [`docs/audit-2026-11.md`](docs/audit-2026-11.md). The most important:
+  - Daily no longer offers "New York, USA" (and 8 other twins), which was scored as a wrong guess.
+  - The map diagnostics box that could show the answer now only appears with `?debug`.
+  - Suggestions open above the input, so they're all visible on phones.
+  - Headings are readable for light-mode users, with no white flash on load.
+  - A missing WebGL or token shows an explanation instead of a blank page, and a top-level error boundary catches anything else.
+  - Blocked browser storage no longer blanks the Daily game-over.
+  - The round clock can no longer leak into the next round.
+- **Server:**
+  - The server accepts a Daily run that crosses midnight Eastern, with a 15-minute grace period.
+  - It rejects a run played on a different city set (409) instead of mis-scoring it.
+  - It treats a missing or non-numeric round time as a timeout.
+  - New migration `20261130000000_daily_streak_out_of_order_guard.sql` stops a late run from resetting the streak. It needs to be run in Supabase.
+- **Also:**
+  - Tab no longer submits a guess, and Enter is ignored while typing with an input method.
+  - The Enter shortcut no longer fires from the sign-in box or on key repeat.
+  - The Daily tab refreshes when you come back to it the next day.
+  - Four island hints that named their answer are reworded.
+  - The Stats tabs wrap on phones.
+  - The Mapbox attribution is no longer hidden behind the account bubble.
+  - The × button no longer covers the round counter on phones.
+  - The cards fit small phones.
+  - The tab title resets after the blog, and the Blog link is hidden mid-round.
+  - Sign out is per device and shows errors.
+  - "Couldn't copy" appears when copying fails, and the input placeholders are per mode.
+  - A `/dev` zoom freeze is fixed.
+- Tests: 108 unit tests and 21 browser tests, 11 of them new and covering these fixes.
+
 **2026-11-17 — Test suite and codebase audit**
 - Added the project's first automated tests:
   - `npm test`: unit tests for scoring, the Daily draw, dates and storage, the arrows, autocomplete and the datasets, plus the Daily server function with Supabase mocked. Golden files pin the Daily picks for every date to mid-2027.
