@@ -1,8 +1,9 @@
 import { createClient } from '@supabase/supabase-js'
-// Node's native ESM loader (Node 24 on Vercel) requires the import attribute
-// for JSON; without it the function crashes at load with
-// ERR_IMPORT_ATTRIBUTE_MISSING. The app's own Vite build doesn't need this
-// (it bundles the JSON), but this file is compiled unbundled by Vercel.
+// The import attribute dates from when Vercel loaded this file unbundled:
+// Node's native ESM loader requires it for JSON (ERR_IMPORT_ATTRIBUTE_MISSING
+// otherwise). esbuild (scripts/build-api.mjs) now inlines the JSON into
+// api/submit-daily.js, so it's no longer strictly needed, but it's harmless
+// and keeps this file loadable unbundled.
 import citiesV2Json from '../src/Cities_v2.json' with { type: 'json' }
 import type { CityWithPoints } from '../src/utils/mapboxUtils'
 import { buildDailyChallengeCities } from '../src/utils/dailyChallenge'
@@ -20,7 +21,8 @@ import { getEasternDateKey } from '../src/utils/easternDate'
 //
 // Trust model: the client sends only each round's elapsedSeconds and
 // wrongGuesses (wrong guesses only ever lower a score, so under-reporting them
-// gains nothing faking elapsedSeconds couldn't already). Difficulty
+// gains nothing faking elapsedSeconds couldn't already), plus the cityName it
+// played, which is only a staleness check (see stale_client below). Difficulty
 // (and thus the 1x/2x/3x multiplier) is re-derived here from the deterministic
 // day, so a tampered client can't claim all-hard rounds; and the score curve is
 // recomputed, so it can't inflate the total. What this design canNOT prove is
@@ -48,8 +50,15 @@ interface VercelResponse {
 
 interface SubmitBody {
   dateKey: string
-  rounds: { elapsedSeconds: number; wrongGuesses?: number }[]
+  // cityName is absent from clients built before the staleness check existed.
+  rounds: { elapsedSeconds: number; wrongGuesses?: number; cityName?: string }[]
 }
+
+// A run that starts just before midnight Eastern is stamped (by the client)
+// with the day it started, and may only finish after the rollover. For this
+// long after midnight the previous day's key is still accepted, so such a run
+// isn't silently dropped. Kept short: it's not meant to enable back-filling.
+const MIDNIGHT_GRACE_MS = 15 * 60_000
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') {
@@ -59,6 +68,34 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // Misconfiguration, not a client error — surface clearly in logs.
     console.error('submit-daily: missing SUPABASE_URL or SUPABASE_SECRET_KEY')
     return res.status(500).json({ error: 'Server not configured' })
+  }
+
+  // --- Validate the payload (cheap checks first) ---------------------------
+  // Done before the network getUser call below, so junk requests never reach
+  // Supabase Auth.
+  const body = req.body as SubmitBody | undefined
+  const dateKey = body?.dateKey
+  const rounds = body?.rounds
+
+  // Submissions are only accepted for the current Eastern day (or, briefly
+  // after midnight, the day that just ended — see MIDNIGHT_GRACE_MS). This
+  // both stops back-filling old days and makes the streak math well-defined.
+  const now = Date.now()
+  const acceptedDateKeys = [
+    getEasternDateKey(new Date(now)),
+    getEasternDateKey(new Date(now - MIDNIGHT_GRACE_MS)),
+  ]
+  if (!dateKey || !acceptedDateKeys.includes(dateKey)) {
+    return res.status(400).json({ error: 'Submission must be for the current daily date' })
+  }
+  if (!Array.isArray(rounds)) {
+    return res.status(400).json({ error: 'rounds must be an array' })
+  }
+
+  // Rebuild the exact day the player saw and re-derive each round's difficulty.
+  const cities = buildDailyChallengeCities(allCities, dateKey)
+  if (rounds.length !== cities.length) {
+    return res.status(400).json({ error: `Expected ${cities.length} rounds` })
   }
 
   // --- Authenticate the caller from their Supabase JWT ---------------------
@@ -78,33 +115,34 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
   const userId = userData.user.id
 
-  // --- Validate the payload ------------------------------------------------
-  const body = req.body as SubmitBody | undefined
-  const dateKey = body?.dateKey
-  const rounds = body?.rounds
-
-  // Submissions are only accepted for the current Eastern day. This both stops
-  // back-filling old days and makes the streak math well-defined.
-  if (!dateKey || dateKey !== getEasternDateKey()) {
-    return res.status(400).json({ error: 'Submission must be for the current daily date' })
-  }
-  if (!Array.isArray(rounds)) {
-    return res.status(400).json({ error: 'rounds must be an array' })
-  }
-
-  // Rebuild the exact day the player saw and re-derive each round's difficulty.
-  const cities = buildDailyChallengeCities(allCities, dateKey)
-  if (rounds.length !== cities.length) {
-    return res.status(400).json({ error: `Expected ${cities.length} rounds` })
+  // --- Reject a client that played a different city set --------------------
+  // A tab opened before a deploy that edited Cities_v2.json holds an older
+  // draw for today; scoring its times against our cities would apply the wrong
+  // multipliers. When every round names its city, any mismatch is refused
+  // without writing. Clients that don't send names (an older build during a
+  // deploy) are scored as before.
+  if (rounds.every(r => typeof r?.cityName === 'string')) {
+    const mismatch = cities.findIndex((c, i) => rounds[i].cityName !== c.name)
+    if (mismatch !== -1) {
+      console.warn('submit-daily: stale client, city mismatch', { dateKey, round: mismatch })
+      return res.status(409).json({ error: 'stale_client' })
+    }
   }
 
   // --- Re-score every round server-side ------------------------------------
   const verifiedRounds = cities.map((city, i) => {
-    const raw = Number(rounds[i]?.elapsedSeconds)
-    const elapsed = Number.isFinite(raw) ? Math.min(Math.max(raw, 0), ROUND_DURATION) : ROUND_DURATION
+    // Only a real, finite number is a time. Number(null) is 0 (an instant,
+    // maximum-score guess) and JSON.stringify turns NaN/Infinity into null, so
+    // anything else (null, missing, string) is treated as a timeout.
+    const raw = rounds[i]?.elapsedSeconds
+    const elapsed = typeof raw === 'number' && Number.isFinite(raw)
+      ? Math.min(Math.max(raw, 0), ROUND_DURATION)
+      : ROUND_DURATION
     // Missing (pre-penalty client) or junk counts as no wrong guesses.
-    const rawWrong = Number(rounds[i]?.wrongGuesses)
-    const wrongGuesses = Number.isFinite(rawWrong) && rawWrong > 0 ? Math.floor(rawWrong) : 0
+    const rawWrong = rounds[i]?.wrongGuesses
+    const wrongGuesses = typeof rawWrong === 'number' && Number.isFinite(rawWrong) && rawWrong > 0
+      ? Math.floor(rawWrong)
+      : 0
     // scoreRound returns 0 for a timeout — the full clock ran out, or wrong
     // guesses ran the score clock out first — exactly as the client scored it.
     // Anything else is a correct guess on the shared time+penalty+difficulty curve.

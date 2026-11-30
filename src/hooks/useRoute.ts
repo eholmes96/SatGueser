@@ -28,7 +28,6 @@ export function useRoute() {
   const navigate = useCallback((path: string) => {
     window.history.pushState(null, '', path)
     setRoute(parse(path))
-    window.scrollTo(0, 0)
   }, [])
 
   return { route, navigate }

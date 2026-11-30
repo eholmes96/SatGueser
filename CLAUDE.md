@@ -19,6 +19,8 @@ Satellite-zoom geography guessing game. Players watch a satellite view zoom out 
 | `npm run build` | Type-check + Vite build + bundle API function |
 | `npm run build:api` | Bundle `/api/submit-daily` from `functions-src/` via `scripts/build-api.mjs` |
 | `npm run lint` | Run oxlint |
+| `npm test` | Unit tests (vitest, `tests/`): scoring, Daily picks, dates/storage, geo, autocomplete, dataset invariants, the submit-daily handler |
+| `npm run test:e2e` | Browser tests (Playwright, `e2e/`): a full game in all 5 modes on a fake clock, with Mapbox stubbed and Supabase off |
 
 ## Env vars
 
@@ -42,7 +44,7 @@ Five modes: Daily Challenge, US Cities, Global Cities, Islands, Airports.
 - **Airports** — per-airport zoom + hints like Islands; never in the Daily pool. Only mode with a 4th **Extreme** tier (`getDifficulties(mode)` in `difficultyConfig.ts` is the source of truth for which tiers a mode shows). Every tier needs ≥5 entries (`ROUNDS_PER_GAME`) or the game breaks.
 
 ### Serverless API
-`/api/submit-daily` is pre-bundled from `functions-src/` by `scripts/build-api.mjs` so it can reuse app scoring code without Vercel's per-file build choking on shared imports. It authenticates the player, re-derives the daily score server-side, and writes it with the service-role key.
+`/api/submit-daily` is pre-bundled from `functions-src/` by `scripts/build-api.mjs` so it can reuse app scoring code without Vercel's per-file build choking on shared imports. It authenticates the player, re-derives the daily score server-side, and writes it with the service-role key. It accepts yesterday's date for 15 minutes after midnight Eastern (a run that straddles midnight), and answers 409 `stale_client` if the client's round `cityName`s don't match the day's draw. Cheap payload checks run before the Supabase Auth call. The `submit_daily_run` RPC ignores a date no later than the one the streak already counts, so a late submission can't reset it.
 
 ### Supabase
 Schema, RLS policies, and leaderboard/submit functions live in `supabase/migrations/`. Leaderboard functions are security-definer and expose only display name + score — never email or raw round data.
@@ -50,13 +52,13 @@ Schema, RLS policies, and leaderboard/submit functions live in `supabase/migrati
 Supabase grants EXECUTE on every new `public` function to `anon` and `authenticated`, so it's callable via `/rest/v1/rpc/<name>` with the browser key. For any new `security definer` function that isn't meant to be a public API (trigger functions, service-role-only RPCs), add `revoke execute on function … from public, anon, authenticated;` in the same migration (see `submit_daily_run`, and `20261019000000_lock_down_security_definer_functions.sql`). The leaderboard RPCs are currently locked down too: no UI calls them yet, and `display_name` defaults to the email prefix with no way to change it. Re-grant them when a leaderboard UI ships.
 
 ### Content datasets
-- US Cities: easy/medium/hard tiers in `src/data/`
-- Global Cities: 17 hard-tier cities added 2026-08-02 (Kuala Lumpur, Karachi, Tehran, etc.)
-- Islands: 52 islands with per-island zoom ranges, two hints each
+- US Cities and Global Cities: all 151 cities live in `src/Cities_v2.json` (each with several candidate start points). US has 69 (16 easy / 30 medium / 23 hard); Global has 82 (20 easy / 20 medium / 42 hard). `src/data/*.ts` hold the autocomplete lists + coordinates, not the tiers.
+- Islands: 51 islands (12 easy / 20 medium / 19 hard) in `src/data/islands.json` with per-island zoom ranges, two hints each
+- Airports: 55 playable airports in `src/data/airports.json` (15 easy / 16 medium / 13 hard / 11 extreme) with per-airport zoom + hints; `src/data/busiestAirportsExtra.json` adds 67 autocomplete-only (non-playable) busiest airports
 - Wrong guesses show live distance + compass direction to the answer
 
 ### `/dev` sandbox
-Not linked from the game UI. Lets you preview and tune per-city/island satellite zoom and map style, with Easy/Medium/Hard grouping. Has a "Reset Daily Challenge" button for replaying without waiting for midnight rollover.
+Not linked from the game UI. (Separately, adding `?debug` to the game URL shows map errors and a live map/round readout; it's off for players.) Lets you preview and tune per-city/island satellite zoom and map style, with a mode toggle (US Cities / Global / Islands / Airports) and per-tier grouping (Easy/Medium/Hard, plus Extreme for Airports and Undetermined for Islands; empty groups are hidden). Has a "Reset Daily Challenge" button for replaying without waiting for midnight rollover.
 
 ### Blog
 Markdown-based Tips & Tricks at `/blog` — frontmatter + `marked`, same content-as-data-file pattern as city/island datasets.
@@ -65,4 +67,6 @@ Markdown-based Tips & Tricks at `/blog` — frontmatter + `marked`, same content
 
 - README.md has a "Version history" section (most-recent-first dated changelog). Check it before assuming something is not done. Update it the same way after finishing new work.
 - Magic-link sign-in requires both the production URL and `http://localhost:5173/**` registered under Supabase → Authentication → URL Configuration.
-- No test suite — linting only (`npm run lint`).
+- Run `npm run lint`, `npm test` and `npm run test:e2e` before pushing. In cloud sessions, set `PW_CHROMIUM_PATH=/opt/pw-browsers/chromium` for the e2e run; locally, `npx playwright install chromium` once.
+- `tests/__golden__/` holds golden files: the Daily picks for every date to mid-2027, and autocomplete results for fixed queries. A failure there means a change altered which cities a day draws (which also changes server scoring) or how autocomplete ranks. Only regenerate with `npx vitest run -u` when that change is intended.
+- The e2e tests find elements by `data-testid` (`timer-fill`, `direction-hint`, `wrong-guesses`). Keep those attributes when refactoring.

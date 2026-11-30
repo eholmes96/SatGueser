@@ -1,5 +1,4 @@
-import { useState, useRef, useEffect, useCallback, type KeyboardEvent } from 'react'
-import type { GamePhase } from '../hooks/useGameState'
+import { memo, useState, useRef, useEffect, useCallback, type KeyboardEvent } from 'react'
 import { getSuggestions, type SuggestionPool } from '../utils/suggestionMatching'
 
 function Highlight({ text, query }: { text: string; query: string }) {
@@ -16,12 +15,15 @@ function Highlight({ text, query }: { text: string; query: string }) {
 
 interface CityGuessInputProps {
   onSubmit: (city: string) => boolean
-  disabled?: boolean
-  phase: GamePhase
   citySuggestions: SuggestionPool
+  placeholder?: string
 }
 
-export function CityGuessInput({ onSubmit, disabled, phase, citySuggestions }: CityGuessInputProps) {
+// memo: App re-renders on every 200ms game-timer tick. onSubmit (useCallback
+// keyed on the stable submitGuess and the round's city) and citySuggestions (a
+// module-level pool) are stable between ticks, so typing state isn't re-run.
+// Only mounted while a round is being played, and remounts each round.
+export const CityGuessInput = memo(function CityGuessInput({ onSubmit, citySuggestions, placeholder = 'Type a city name…' }: CityGuessInputProps) {
   const [value, setValue] = useState('')
   const [suggestions, setSuggestions] = useState<string[]>([])
   const [highlightedIdx, setHighlightedIdx] = useState(0)
@@ -37,18 +39,25 @@ export function CityGuessInput({ onSubmit, disabled, phase, citySuggestions }: C
     setHighlightedIdx(0)
   }, [value, citySuggestions])
 
-  // Auto-focus at the start of every round so guessing can begin without a click.
+  // Auto-focus on mount — the component remounts at the start of every round,
+  // so guessing can begin without a click.
   useEffect(() => {
-    if (phase === 'playing') {
-      inputRef.current?.focus()
-    }
-  }, [phase])
+    inputRef.current?.focus()
+  }, [])
 
   useEffect(() => {
     const list = listRef.current
     if (!list) return
     const item = list.children[highlightedIdx] as HTMLElement | undefined
-    item?.scrollIntoView({ block: 'nearest' })
+    if (!item) return
+    // Scroll the list element itself rather than item.scrollIntoView(): that
+    // can also scroll ancestors, and the overflow:hidden app root can still be
+    // scrolled programmatically, shifting the whole page. Same "nearest" logic.
+    if (item.offsetTop < list.scrollTop) {
+      list.scrollTop = item.offsetTop
+    } else if (item.offsetTop + item.offsetHeight > list.scrollTop + list.clientHeight) {
+      list.scrollTop = item.offsetTop + item.offsetHeight - list.clientHeight
+    }
   }, [highlightedIdx])
 
   const triggerShake = useCallback(() => {
@@ -81,6 +90,9 @@ export function CityGuessInput({ onSubmit, disabled, phase, citySuggestions }: C
 
   const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (suggestions.length === 0) return
+    // Enter that commits an IME composition (Chinese/Japanese input) must not
+    // submit a guess; keyCode 229 covers browsers that clear isComposing first.
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return
 
     switch (e.key) {
       case 'ArrowDown':
@@ -92,6 +104,10 @@ export function CityGuessInput({ onSubmit, disabled, phase, citySuggestions }: C
         setHighlightedIdx(i => Math.max(i - 1, 0))
         break
       case 'Tab':
+        // Just close the list and let focus move on normally — accepting here
+        // could submit a wrong guess (penalty) as a side effect of tabbing.
+        setSuggestions([])
+        break
       case 'Enter':
         e.preventDefault()
         // Stop this keydown from bubbling to window — otherwise the same
@@ -120,8 +136,7 @@ export function CityGuessInput({ onSubmit, disabled, phase, citySuggestions }: C
         value={value}
         onChange={e => setValue(e.target.value)}
         onKeyDown={handleKeyDown}
-        disabled={disabled}
-        placeholder="Type a city name…"
+        placeholder={placeholder}
         autoComplete="off"
         autoCorrect="off"
         autoCapitalize="off"
@@ -135,7 +150,9 @@ export function CityGuessInput({ onSubmit, disabled, phase, citySuggestions }: C
           fontSize: 16,
           boxSizing: 'border-box',
           border: wrongFeedback ? '1px solid #ef4444' : '1px solid #555',
-          borderRadius: suggestions.length > 0 ? '4px 4px 0 0' : 4,
+          // The list opens upward (the input sits at the screen bottom), so the
+          // input's square corners are the top ones' opposite: the bottom.
+          borderRadius: suggestions.length > 0 ? '0 0 4px 4px' : 4,
           background: wrongFeedback ? 'rgba(239,68,68,0.15)' : '#1a1a1a',
           color: '#eee',
           outline: 'none',
@@ -148,7 +165,7 @@ export function CityGuessInput({ onSubmit, disabled, phase, citySuggestions }: C
           ref={listRef}
           style={{
             position: 'absolute',
-            top: '100%',
+            bottom: '100%',
             left: 0,
             right: 0,
             margin: 0,
@@ -156,10 +173,10 @@ export function CityGuessInput({ onSubmit, disabled, phase, citySuggestions }: C
             listStyle: 'none',
             background: '#1a1a1a',
             border: '1px solid #555',
-            borderTop: 'none',
-            borderRadius: '0 0 4px 4px',
+            borderBottom: 'none',
+            borderRadius: '4px 4px 0 0',
             zIndex: 20,
-            maxHeight: 280,
+            maxHeight: 'min(280px, 40dvh)',
             overflowY: 'auto',
           }}
         >
@@ -184,4 +201,4 @@ export function CityGuessInput({ onSubmit, disabled, phase, citySuggestions }: C
       )}
     </div>
   )
-}
+})

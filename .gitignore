@@ -33,8 +33,17 @@ dist-ssr
 
 # Playwright test artifacts
 test-results/
+playwright-report/
 
 # Scratch file for copying prompts/context to an external AI assistant
 ClaudeSpeak.txt
 .vercel
 .env*
+!.env.example
+
+# Test coverage / Playwright blob reports
+coverage/
+blob-report/
+
+# Per-developer Claude Code settings
+.claude/settings.local.json
