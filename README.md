@@ -77,6 +77,9 @@ The `/api/submit-daily` function is pre-bundled from `functions-src/` into a sel
 
 No formal releases/tags yet — this is a running log of notable changes, most recent first.
 
+**2026-12-01 — Guess box clears after a wrong guess**
+- A wrong guess now empties the text box (it still shakes red), so the next guess can be typed straight away. Covered by a new browser test that submits with the keyboard and with the mouse.
+
 **2026-11-30 — Audit bug fixes**
 - Applied every bug fix from section 1 of [`docs/audit-2026-11.md`](docs/audit-2026-11.md). The most important:
   - Daily no longer offers "New York, USA" (and 8 other twins), which was scored as a wrong guess.

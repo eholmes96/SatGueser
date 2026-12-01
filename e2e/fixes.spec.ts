@@ -47,6 +47,28 @@ test('UI-5: Tab closes the suggestions without submitting a guess', async ({ pag
   expect(await timerWidth(page)).toBeCloseTo(before, 1)
 })
 
+test('the guess box clears after a wrong guess, ready for the next one', async ({ page }) => {
+  const { plan } = await startRun(page, 'us')
+  await waitForRoundStart(page)
+  await playUntil(page, 3)
+  const input = page.getByPlaceholder(/Type a/)
+  // Keyboard path: type part of a wrong answer, arrow to it, press Enter.
+  const wrong = plan[0].wrong[0]
+  await input.fill(wrong.typed.slice(0, 4))
+  const idx = (await suggestionTexts(page)).indexOf(wrong.name)
+  expect(idx, `${wrong.name} is suggested`).toBeGreaterThanOrEqual(0)
+  for (let i = 0; i < idx; i++) await input.press('ArrowDown')
+  await input.press('Enter')
+  await expect(page.getByTestId('direction-hint')).toHaveText([wrong.hint])
+  await expect(input).toHaveValue('')
+  await expect(input).toBeFocused()
+  await expect(page.locator('li')).toHaveCount(0)
+  // Mouse path.
+  await guess(page, plan[0].wrong[1].typed, plan[0].wrong[1].name)
+  await expect(page.getByTestId('direction-hint')).toHaveCount(2)
+  await expect(input).toHaveValue('')
+})
+
 test("ENG-5: a blocked browser storage doesn't blank the Daily game-over", async ({ page }) => {
   await page.addInitScript(() => {
     Storage.prototype.setItem = () => { throw new DOMException('blocked', 'QuotaExceededError') }
