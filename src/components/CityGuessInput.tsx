@@ -79,12 +79,10 @@ export const CityGuessInput = memo(function CityGuessInput({ onSubmit, citySugge
   const accept = useCallback((city: string) => {
     setSuggestions([])
     setHighlightedIdx(0)
-    const isCorrect = onSubmit(city)
-    if (isCorrect) {
-      setValue('')
-    } else {
-      triggerShake()
-    }
+    // Clear the box either way: after a wrong guess the player starts typing
+    // the next one straight away (the guess itself stays in the hint bubbles).
+    setValue('')
+    if (!onSubmit(city)) triggerShake()
     inputRef.current?.focus()
   }, [onSubmit, triggerShake])
 
