@@ -185,9 +185,9 @@
    "Paro International Airport (PBH)"
   ],
   "isl": [
+   "Skiathos Island National Airport (JSI)",
    "Lord Howe Island Airport (LDH)",
-   "Faroe Islands Vágar (FAE)",
-   "Skiathos Island National Airport (JSI)"
+   "Faroe Islands Vágar (FAE)"
   ],
   "gre": [],
   "mad": [
@@ -202,14 +202,14 @@
    "Amsterdam Schiphol (AMS)"
   ],
   "int": [
-   "Sint Maarten Princess Juliana International (SXM)",
    "Dubai International Airport (DXB)",
    "Hong Kong International Airport (HKG)",
    "Los Angeles International Airport (LAX)",
    "Denver International Airport (DEN)",
    "Miami International Airport (MIA)",
    "Cairo International Airport (CAI)",
-   "Wellington International Airport (WLG)"
+   "Wellington International Airport (WLG)",
+   "Paro International Airport (PBH)"
   ],
   "jfk": [
    "New York John F. Kennedy (JFK)"
@@ -226,6 +226,245 @@
    "Panama City Tocumen (PTY)",
    "Kuwait City International Airport (KWI)",
    "Ho Chi Minh City Tan Son Nhat (SGN)"
+  ]
+ },
+ "airportsFull": {
+  "san": [
+   "San Diego International Airport (SAN)",
+   "Bariloche Teniente Luis Candelaria (BRC)",
+   "Jujuy Gobernador Horacio Guzmán (JUJ)",
+   "Lanzarote César Manrique (ACE)",
+   "Los Cabos International Airport (SJD)",
+   "Mineta San Jose (SJC)",
+   "San Andrés Gustavo Rojas Pinilla (ADZ)",
+   "San Antonio International Airport (SAT)"
+  ],
+  "new": [
+   "Delhi Indira Gandhi (DEL)",
+   "Louis Armstrong New Orleans (MSY)",
+   "New York John F. Kennedy (JFK)",
+   "New York LaGuardia (LGA)",
+   "Newark Liberty (EWR)",
+   "Newcastle Airport (NTL)",
+   "Newcastle International Airport (NCL)",
+   "Cornwall Newquay (NQY)"
+  ],
+  "por": [
+   "Pori Airport (POR)",
+   "Gqeberha Chief Dawid Stuurman (PLZ)",
+   "Margarita Island Santiago Mariño (PMV)",
+   "Port Blair Veer Savarkar (IXZ)",
+   "Port Gentil International Airport (POG)",
+   "Port Harcourt International Airport (PHC)",
+   "Port Hedland International Airport (PHE)",
+   "Port Moresby Jacksons (POM)"
+  ],
+  "sai": [
+   "Siem Reap-Angkor International Airport (SAI)",
+   "Fes Saïss (FEZ)",
+   "Minneapolis–Saint Paul International Airport (MSP)",
+   "Réunion Roland Garros (RUN)",
+   "Saint George's Maurice Bishop (GND)",
+   "Saint-Pierre Pierrefonds Airport (ZSE)",
+   "Rennes-Saint-Jacques Airport (RNS)",
+   "Saidpur Airport (SPD)"
+  ],
+  "st.": [
+   "Antigua V. C. Bird (ANU)",
+   "Minneapolis–Saint Paul International Airport (MSP)",
+   "St. John's International Airport (YYT)",
+   "St. Louis Lambert (STL)",
+   "St. Lucia Hewanorra (UVF)",
+   "St. Petersburg Clearwater (PIE)",
+   "St. Petersburg Pulkovo (LED)",
+   "Belleville MidAmerica St. Louis (BLV)"
+  ],
+  "lon": [
+   "London Gatwick (LGW)",
+   "London Heathrow (LHR)",
+   "London Luton (LTN)",
+   "London Stansted (STN)",
+   "Long Beach International Airport (LGB)",
+   "Wenzhou Longwan (WNZ)",
+   "Baoshan Yunrui (BSD)",
+   "Liancheng Guanzhishan (LCX)"
+  ],
+  "par": [
+   "Paramaribo Johan Adolf Pengel (PBM)",
+   "Pardubice Airport (PED)",
+   "Paris Charles de Gaulle (CDG)",
+   "Paris-Orly Airport (ORY)",
+   "Paro International Airport (PBH)",
+   "Paraburdoo Airport (PBO)",
+   "Paraguaná Josefa Camejo (LSP)",
+   "Parana General Urquiza (PRA)"
+  ],
+  "isl": [
+   "Easter Island Mataveri (IPC)",
+   "Islamabad International Airport (ISB)",
+   "Margarita Island Santiago Mariño (PMV)",
+   "Bocas del Toro Isla Colón (BOC)",
+   "Isla Baltra Seymour Galapagos Ecological (GPS)",
+   "Island Lake Airport (YIV)",
+   "Islay Airport (ILY)",
+   "Islip Long Island MacArthur (ISP)"
+  ],
+  "gre": [
+   "Greensboro Piedmont Triad (GSO)",
+   "Manchester Airport (MAN)",
+   "Münster Osnabrück (FMO)",
+   "Great Falls International Airport (GTF)",
+   "Green Bay Austin Straubel (GRB)",
+   "Greenville Mid Delta (GLH)",
+   "Greenville-Spartanburg International Airport (GSP)",
+   "Grenoble Alpes Isère (GNB)"
+  ],
+  "mad": [
+   "Madrid Barajas (MAD)",
+   "Madeira Cristiano Ronaldo International (FNC)",
+   "Dane County Regional Truax Field (MSN)",
+   "Madang Airport (MAG)",
+   "Madhurapudi Rajahmundry (RJA)",
+   "Madurai Airport (IXM)",
+   "Antananarivo Ivato (TNR)",
+   "Mahajanga Amborovy (MJN)"
+  ],
+  "chi": [
+   "Chattogram Shah Amanat (CGP)",
+   "Chiang Mai International Airport (CNX)",
+   "Chicago Midway (MDW)",
+   "Chicago O'Hare (ORD)",
+   "Chiclayo José Quiñones González (CIX)",
+   "Chihuahua General Roberto Fierro Villalobos (CUU)",
+   "Chişinău International Airport (RMO)",
+   "Chita-Kadala International Airport (HTA)"
+  ],
+  "int": [
+   "Falls International Airport (INL)",
+   "Minneapolis–Saint Paul International Airport (MSP)",
+   "Pointe Noire Antonio Agostinho-Neto (PNR)",
+   "Pointe-à-Pitre Maryse Condé (PTP)",
+   "Réunion Roland Garros (RUN)",
+   "Saint George's Maurice Bishop (GND)",
+   "Saint-Pierre Pierrefonds Airport (ZSE)",
+   "Sint Maarten Princess Juliana International (SXM)"
+  ],
+  "jfk": [
+   "New York John F. Kennedy (JFK)"
+  ],
+  "kef": [
+   "Reykjavík Keflavík (KEF)",
+   "Kefalonia Anna Pollatou (EFL)"
+  ],
+  "são": [
+   "Natal Governador Aluízio Alves (NAT)",
+   "São Luís Marechal Cunha Machado (SLZ)",
+   "São Paulo Congonhas–Deputado Freitas Nobre (CGH)",
+   "São Paulo Guarulhos (GRU)",
+   "São Tomé International Airport (TMS)",
+   "São Vicente Cesária Évora (VXE)",
+   "Principe Airport (PCP)",
+   "São Gabriel da Cachoeira Airport (SJL)"
+  ],
+  "bay": [
+   "Tăuții-Măgherăuș Maramureș (BAY)",
+   "Alxa Left Banner Bayanhot (AXF)",
+   "Bayamo Carlos Manuel de Cespedes (BYM)",
+   "Bayankhongor Airport (BYN)",
+   "Bayannur Tianjitai (RLK)",
+   "Al Bayda Al Abraq (LAQ)",
+   "Montego Bay Sangster (MBJ)",
+   "Surabaya Juanda (SUB)"
+  ],
+  "cit": [
+   "Shymkent International Airport (CIT)",
+   "City of Derry (LDY)",
+   "Bacolod-Silay (BCD)",
+   "Belize City Philip S. W. Goldson (BZE)",
+   "Cebu Mactan (CEB)",
+   "Djibouti-Ambouli Airport (JIB)",
+   "Guatemala City La Aurora (GUA)",
+   "Ho Chi Minh City Tan Son Nhat (SGN)"
+  ],
+  "nepal": [
+   "Nepalgunj Airport (KEP)",
+   "Kathmandu Tribhuvan International (KTM)",
+   "Pokhara International Airport (PHH)",
+   "Siddharthanagar Gautam Buddha (BWA)",
+   "Biratnagar Airport (BIR)",
+   "Janakpur Airport (JKR)",
+   "Lukla Tenzing–Hillary (LUA)",
+   "Pokhara Domestic Airport (PKR)"
+  ],
+  "iran": [
+   "Abadan Ayatollah Jami (ABD)",
+   "Ahvaz Qasem Soleimani (AWZ)",
+   "Bandar Abbas International Airport (BND)",
+   "Birjand International Airport (XBJ)",
+   "Isfahan Shahid Beheshti (IFN)",
+   "Karaj Payam (PYK)",
+   "Kerman Ayatollah Hashemi Rafsanjani (KER)",
+   "Kish International Airport (KIH)"
+  ],
+  "japan": [
+   "Aomori Airport (AOJ)",
+   "Fukuoka Airport (FUK)",
+   "Hakodate Airport (HKD)",
+   "Hiroshima Airport (HIJ)",
+   "Ibaraki Airport (IBR)",
+   "Kagoshima Airport (KOJ)",
+   "Kitakyushu Airport (KKJ)",
+   "Kobe Airport (UKB)"
+  ],
+  "usa": [
+   "Concord-Padgett Regional Airport (USA)",
+   "Albany International Airport (ALB)",
+   "Albuquerque Sunport (ABQ)",
+   "Atlanta Hartsfield-Jackson (ATL)",
+   "Austin Bergstrom (AUS)",
+   "Baltimore Washington Thurgood Marshall (BWI)",
+   "Birmingham-Shuttlesworth International Airport (BHM)",
+   "Boise Air Terminal Gowen Field (BOI)"
+  ],
+  "scotland": [
+   "Aberdeen International Airport (ABZ)",
+   "Edinburgh Airport (EDI)",
+   "Glasgow Airport (GLA)",
+   "Glasgow Prestwick (PIK)",
+   "Balemartine Tiree (TRE)",
+   "Balivanich Benbecula (BEB)",
+   "Campbeltown Airport (CAL)",
+   "Dundee Airport (DND)"
+  ],
+  "french polynesia": [
+   "Papeete Fa'a'ā (PPT)",
+   "Ahe Airport (AHE)",
+   "Anaa Airport (AAA)",
+   "Arutua Airport (AXR)",
+   "Bora Bora Motu Mute (BOB)",
+   "Fakarava Airport (FAV)",
+   "Fangatau Airport (FGU)",
+   "Hiva Oa Atuona (AUQ)"
+  ],
+  "bahamas": [
+   "Freeport Grand Bahama (FPO)",
+   "Nassau Lynden Pindling (NAS)",
+   "San Salvador International Airport (ZSA)",
+   "Abraham Bay Settlement Mayaguana (MYG)",
+   "Andros Congo Town (TZN)",
+   "Andros Town Airport (ASD)",
+   "Arthur's Town Airport (ATC)",
+   "Cat Island New Bight (TBI)"
+  ],
+  "canary": [
+   "Fuerteventura Airport (FUE)",
+   "Gran Canaria Airport (LPA)",
+   "Lanzarote César Manrique (ACE)",
+   "Tenerife Norte-Ciudad de La Laguna (TFN)",
+   "Tenerife Sur (TFS)",
+   "El Hierro Airport (VDE)",
+   "La Palma Airport (SPC)",
+   "La Gomera Airport (GMZ)"
   ]
  }
 }

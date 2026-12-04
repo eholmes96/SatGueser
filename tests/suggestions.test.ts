@@ -4,6 +4,7 @@ import { US_CITIES } from '../src/data/usCities'
 import { GLOBAL_CITIES } from '../src/data/globalCities'
 import { ISLAND_NAMES } from '../src/utils/islands'
 import { AIRPORT_SUGGESTIONS } from '../src/utils/airports'
+import { WORLD_AIRPORT_SUGGESTIONS } from '../src/utils/worldAirports'
 import { normalize } from '../src/utils/textUtils'
 
 describe('getSuggestions', () => {
@@ -34,12 +35,40 @@ describe('getSuggestions', () => {
     expect(getSuggestions('dal', pool)).toEqual(['by code', 'by city', 'by airport name'])
   })
 
+  it('puts a prefix match in any field before a substring match', () => {
+    const pool = [
+      { display: 'Tirana (TIA)', fields: [{ value: 'TIA', tier: 0 }, { value: 'Tirana', tier: 1 }, { value: 'Albania', tier: 3 }] },
+      { display: 'Tehran (IKA)', fields: [{ value: 'IKA', tier: 0 }, { value: 'Tehran', tier: 1 }, { value: 'Iran', tier: 3 }] },
+    ]
+    expect(getSuggestions('iran', pool)).toEqual(['Tehran (IKA)', 'Tirana (TIA)'])
+  })
+
+  it('finds airports by country, and by a few regions and other names', () => {
+    const country = (q: string) => getSuggestions(q, WORLD_AIRPORT_SUGGESTIONS)
+    expect(country('tuvalu')).toEqual(['Funafuti International Airport (FUN)'])
+    expect(country('nepal')).toHaveLength(MAX_SUGGESTIONS)
+    expect(country('nepal')).toContain('Kathmandu Tribhuvan International (KTM)')
+    expect(country('svalbard')).toEqual(['Longyearbyen Svalbard Airport (LYR)'])
+    expect(country('england')).toContain('London Heathrow (LHR)')
+    expect(country('faroe')).toEqual(['Faroe Islands Vágar (FAE)'])
+  })
+
+  it('does not search generic words like "Airport" or "International"', () => {
+    // Only names where the word is really part of the name match
+    // (EuroAirport Basel, the town of International Falls).
+    expect(getSuggestions('airport', WORLD_AIRPORT_SUGGESTIONS).length).toBeLessThanOrEqual(2)
+    expect(getSuggestions('international', WORLD_AIRPORT_SUGGESTIONS).length).toBeLessThanOrEqual(2)
+    expect(getSuggestions('regional', WORLD_AIRPORT_SUGGESTIONS)).toEqual([])
+  })
+
   it('returns the same results as before for a fixed set of queries (golden file)', async () => {
     const queries = ['san', 'new', 'por', 'sai', 'st.', 'lon', 'par', 'isl', 'gre', 'mad', 'chi', 'int', 'jfk', 'kef', 'são', 'bay', 'cit']
+    const countries = ['nepal', 'iran', 'japan', 'usa', 'scotland', 'french polynesia', 'bahamas', 'canary']
     const pools = { us: US_CITIES, global: GLOBAL_CITIES, islands: ISLAND_NAMES, airports: AIRPORT_SUGGESTIONS }
     const results = Object.fromEntries(
       Object.entries(pools).map(([mode, pool]) => [mode, Object.fromEntries(queries.map(q => [q, getSuggestions(q, pool)]))])
     )
+    results.airportsFull = Object.fromEntries([...queries, ...countries].map(q => [q, getSuggestions(q, WORLD_AIRPORT_SUGGESTIONS)]))
     await expect(JSON.stringify(results, null, 1) + '\n').toMatchFileSnapshot('./__golden__/suggestions.json')
   })
 })

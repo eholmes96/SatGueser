@@ -55,6 +55,7 @@ Supabase grants EXECUTE on every new `public` function to `anon` and `authentica
 - US Cities and Global Cities: all 151 cities live in `src/Cities_v2.json` (each with several candidate start points). US has 69 (16 easy / 30 medium / 23 hard); Global has 82 (20 easy / 20 medium / 42 hard). `src/data/*.ts` hold the autocomplete lists + coordinates, not the tiers.
 - Islands: 51 islands (12 easy / 20 medium / 19 hard) in `src/data/islands.json` with per-island zoom ranges, two hints each
 - Airports: 55 playable airports in `src/data/airports.json` (15 easy / 16 medium / 13 hard / 11 extreme) with per-airport zoom + hints; `src/data/busiestAirportsExtra.json` adds 67 autocomplete-only (non-playable) busiest airports
+- Airports guess list: `src/data/worldAirports.json`, 4,010 guess-only airports (every OurAirports airport with an IATA code and scheduled service, plus the 122 above under their hand-written names), searchable by code, town, name and country. **Generated — don't edit by hand**: download OurAirports' `airports.csv` and `countries.csv` and run `node scripts/build-world-airports.mjs <folder>`; fix a bad name in `scripts/airport-name-fixes.json` and re-run. It's loaded as its own chunk when Airports mode is picked (`loadWorldAirportSuggestions` in `utils/airports.ts`), with the 122-entry list standing in until it arrives
 - Wrong guesses show live distance + compass direction to the answer
 
 ### `/dev` sandbox
