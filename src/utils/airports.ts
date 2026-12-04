@@ -77,6 +77,19 @@ export const AIRPORT_SUGGESTIONS: SuggestionEntry[] = [
   ...dedupedExtra.map(toSuggestionEntry),
 ]
 
+// The full list of guessable airports (about 4,000, see utils/worldAirports.ts),
+// fetched as its own chunk the first time Airports mode is picked. Until it
+// arrives, AIRPORT_SUGGESTIONS above stands in. A failed load is retried on
+// the next call.
+let worldPool: Promise<SuggestionEntry[]> | null = null
+export function loadWorldAirportSuggestions(): Promise<SuggestionEntry[]> {
+  worldPool ??= import('./worldAirports').then(
+    m => m.WORLD_AIRPORT_SUGGESTIONS,
+    err => { worldPool = null; throw err },
+  )
+  return worldPool
+}
+
 // Coordinates for the extra (non-playable) airports, so guessing one of them
 // still gets the wrong-guess distance/direction hint — same treatment as
 // every other guessable name (see utils/guessCoords.ts). Approximate

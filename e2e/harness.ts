@@ -68,7 +68,9 @@ async function planRun(page: Page, mode: ModeKey): Promise<RoundPlan[]> {
   return page.evaluate(`(async (mode) => {
     const cities = (await import('/src/Cities_v2.json?import')).default
     const { playableIslands, ISLAND_NAMES } = await import('/src/utils/islands.ts')
-    const { playableAirports, AIRPORT_SUGGESTIONS } = await import('/src/utils/airports.ts')
+    const { playableAirports } = await import('/src/utils/airports.ts')
+    // The full list the game switches to once Airports mode is picked.
+    const { WORLD_AIRPORT_SUGGESTIONS } = await import('/src/utils/worldAirports.ts')
     const { US_CITIES } = await import('/src/data/usCities.ts')
     const { GLOBAL_CITIES } = await import('/src/data/globalCities.ts')
     const { buildDailyChallengeCities } = await import('/src/utils/dailyChallenge.ts')
@@ -79,7 +81,7 @@ async function planRun(page: Page, mode: ModeKey): Promise<RoundPlan[]> {
 
     const lastPoint = c => ({ displayName: c.displayName, difficulty: c.difficulty, ...c.points[c.points.length - 1] })
     const sources = { us: cities, global: cities, islands: playableIslands, airports: playableAirports }
-    const pools = { us: US_CITIES, global: GLOBAL_CITIES, islands: ISLAND_NAMES, airports: AIRPORT_SUGGESTIONS, daily: [...US_CITIES, ...GLOBAL_CITIES] }
+    const pools = { us: US_CITIES, global: GLOBAL_CITIES, islands: ISLAND_NAMES, airports: WORLD_AIRPORT_SUGGESTIONS, daily: [...US_CITIES, ...GLOBAL_CITIES] }
 
     const answers = mode === 'daily'
       ? buildDailyChallengeCities(cities, getEasternDateKey())

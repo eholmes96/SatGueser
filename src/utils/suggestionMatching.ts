@@ -29,11 +29,22 @@ function toEntry(item: string | SuggestionEntry): SuggestionEntry {
 }
 
 // 0 = prefix match (best), 1 = substring match, null = no match at all.
-function matchType(fieldValue: string, normalizedQuery: string): 0 | 1 | null {
-  const v = normalize(fieldValue)
-  if (v.startsWith(normalizedQuery)) return 0
-  if (v.includes(normalizedQuery)) return 1
+function matchType(normalizedValue: string, normalizedQuery: string): 0 | 1 | null {
+  if (normalizedValue.startsWith(normalizedQuery)) return 0
+  if (normalizedValue.includes(normalizedQuery)) return 1
   return null
+}
+
+// Normalized field values, worked out once per entry: the airport pool has
+// about 4,000 entries and several fields each, searched on every keystroke.
+const normalizedFields = new WeakMap<SuggestionEntry, string[]>()
+function fieldValues(entry: SuggestionEntry): string[] {
+  let values = normalizedFields.get(entry)
+  if (!values) {
+    values = entry.fields.map(f => normalize(f.value))
+    normalizedFields.set(entry, values)
+  }
+  return values
 }
 
 // Ranks pool entries against `query` and returns their display strings,
@@ -41,15 +52,15 @@ function matchType(fieldValue: string, normalizedQuery: string): 0 | 1 | null {
 //
 // Each entry is reduced to its single best-matching field: a prefix match
 // beats a substring match outright; among fields of the same match-type, the
-// lower tier number wins. That field's (tier, matchType) is then folded into
-// one bucket key — (tier * 2) + (0 for prefix, 1 for substring) — so
-// tier-0-prefix sorts before tier-0-substring, before tier-1-prefix, and so
-// on. Every entry lands in exactly one bucket; buckets are concatenated in
-// ascending key order, each preserving the pool's insertion order.
+// lower tier number wins. Entries then sort by that (matchType, tier): every
+// prefix match comes before any substring match, and within each, by tier.
+// So for airports, typing "iran" lists Iran's airports (a country prefix)
+// before Tirana (a city substring). Every entry lands in exactly one bucket;
+// buckets are concatenated in ascending key order, each preserving the
+// pool's insertion order.
 //
-// Plain strings (or single-field, tier-0 entries) only ever produce keys 0
-// (prefix) or 1 (substring) — i.e. today's "prefix matches, then substring
-// matches" behavior, unchanged.
+// Plain strings (or single-field, tier-0 entries) only ever produce
+// "prefix matches, then substring matches".
 export function getSuggestions(query: string, pool: SuggestionPool): string[] {
   if (query.length < MIN_CHARS) return []
   const q = normalize(query)
@@ -58,20 +69,22 @@ export function getSuggestions(query: string, pool: SuggestionPool): string[] {
 
   for (const item of pool) {
     const entry = toEntry(item)
+    const values = typeof item === 'string' ? [normalize(item)] : fieldValues(entry)
 
     let bestType: 0 | 1 | null = null
     let bestTier = Infinity
-    for (const field of entry.fields) {
-      const type = matchType(field.value, q)
+    for (let i = 0; i < entry.fields.length; i++) {
+      const type = matchType(values[i], q)
       if (type === null) continue
-      if (bestType === null || type < bestType || (type === bestType && field.tier < bestTier)) {
+      const tier = entry.fields[i].tier
+      if (bestType === null || type < bestType || (type === bestType && tier < bestTier)) {
         bestType = type
-        bestTier = field.tier
+        bestTier = tier
       }
     }
     if (bestType === null) continue
 
-    const key = bestTier * 2 + bestType
+    const key = bestType * 1000 + bestTier
     const bucket = buckets.get(key)
     if (bucket) bucket.push(entry.display)
     else buckets.set(key, [entry.display])

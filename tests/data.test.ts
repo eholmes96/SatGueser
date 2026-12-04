@@ -7,6 +7,9 @@ import { US_CITIES } from '../src/data/usCities'
 import { GLOBAL_CITIES } from '../src/data/globalCities'
 import { playableIslands, ISLAND_NAMES } from '../src/utils/islands'
 import { playableAirports, AIRPORT_SUGGESTIONS } from '../src/utils/airports'
+import { WORLD_AIRPORT_SUGGESTIONS } from '../src/utils/worldAirports'
+import worldAirportsJson from '../src/data/worldAirports.json'
+import { haversineMiles } from '../src/utils/geo'
 import { getDifficulties } from '../src/utils/difficultyConfig'
 import { getGuessCoords } from '../src/utils/guessCoords'
 import { getSuggestions } from '../src/utils/suggestionMatching'
@@ -91,9 +94,50 @@ describe('airports', () => {
   })
 
   it('never list the same IATA code twice in the autocomplete', () => {
-    const codes = AIRPORT_SUGGESTIONS.map(e => e.display.match(/\(([A-Z]{3})\)$/)![1])
-    expect(new Set(codes).size).toBe(codes.length)
+    for (const pool of [AIRPORT_SUGGESTIONS, WORLD_AIRPORT_SUGGESTIONS]) {
+      const codes = pool.map(e => e.display.match(/\(([A-Z]{3})\)$/)![1])
+      expect(new Set(codes).size).toBe(codes.length)
+    }
     expect(busiestExtraJson.length).toBeGreaterThan(0)
+  })
+})
+
+describe('full airport guess list (worldAirports.json)', () => {
+  const world = worldAirportsJson as { iata: string; name: string; towns: string[]; country: string; lat: number; lng: number }[]
+  const displays = WORLD_AIRPORT_SUGGESTIONS.map(e => e.display)
+
+  it('has thousands of airports, each code and name once, with valid coordinates', () => {
+    expect(world.length).toBeGreaterThan(3500)
+    expect(new Set(world.map(a => a.iata)).size).toBe(world.length)
+    expect(new Set(displays.map(normalize)).size).toBe(displays.length)
+    for (const a of world) {
+      expect(a.iata, a.name).toMatch(/^[A-Z]{3}$/)
+      expect(a.name.trim(), a.iata).toBe(a.name)
+      expect(a.towns.length, a.iata).toBeGreaterThan(0)
+      expect(a.country, a.iata).toBeTruthy()
+      expect(Math.abs(a.lat), a.iata).toBeLessThanOrEqual(90)
+      expect(Math.abs(a.lng), a.iata).toBeLessThanOrEqual(180)
+    }
+  })
+
+  it('includes every airport from the smaller built-in list under the same name', () => {
+    for (const e of AIRPORT_SUGGESTIONS) expect(displays, e.display).toContain(e.display)
+  })
+
+  it('lets every airport be picked by typing its code, and gives it hint coordinates', () => {
+    for (const a of WORLD_AIRPORT_SUGGESTIONS) {
+      const code = a.display.match(/\(([A-Z]{3})\)$/)![1]
+      expect(getSuggestions(code, WORLD_AIRPORT_SUGGESTIONS)[0], a.display).toBe(a.display)
+      expect(getGuessCoords(a.display), a.display).not.toBeNull()
+    }
+  })
+
+  // The point of the list: a wrong guess near the answer should be possible.
+  it('has airports to guess near every answer', () => {
+    for (const answer of playableAirports) {
+      const near = (miles: number) => world.filter(a => a.iata !== answer.name.toUpperCase() && haversineMiles(answer.points[0], a) <= miles).length
+      expect(near(300) >= 3 || near(1000) >= 20, answer.displayName).toBe(true)
+    }
   })
 })
 

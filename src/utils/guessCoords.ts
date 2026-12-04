@@ -42,6 +42,16 @@ for (const c of [...US_CITY_COORDS, ...GLOBAL_CITY_COORDS]) {
   coordsByName.set(normalize(c.name), { lat: c.lat, lng: c.lng })
 }
 
+// Adds coordinates for names loaded later (the full airport list, see
+// utils/worldAirports.ts). Names already known keep their coordinates: the
+// game's own airports keep their hand-placed points.
+export function addGuessCoords(entries: { displayName: string; coords: LatLng }[]) {
+  for (const { displayName, coords } of entries) {
+    const key = normalize(displayName)
+    if (!coordsByName.has(key)) coordsByName.set(key, coords)
+  }
+}
+
 export function getGuessCoords(displayName: string): LatLng | null {
   return coordsByName.get(normalize(displayName)) ?? null
 }

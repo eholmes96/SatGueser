@@ -16,15 +16,14 @@ import { buildShareText } from './utils/dailyChallenge'
 import { buildDirectionalHint } from './utils/geo'
 import { getGuessCoords } from './utils/guessCoords'
 import { DIFFICULTY_CONFIG, DIFFICULTY_SCORE_MULTIPLIER, getDifficulties, getDifficultyDesc } from './utils/difficultyConfig'
-import { AIRPORT_SUGGESTIONS } from './utils/airports'
+import { AIRPORT_SUGGESTIONS, loadWorldAirportSuggestions } from './utils/airports'
 import { ROUND_DURATION, WRONG_GUESS_PENALTY_SECONDS } from './utils/scoring'
 
 // Airports is intentionally excluded from DAILY_CITIES (data/dailyCities.ts) — it never
-// joins the Daily Challenge pool. Its autocomplete pool (built in
-// utils/airports.ts) ranks an IATA code match above any city-name match,
-// which ranks above any airport-name match, globally across all entries
-// (see suggestionMatching.ts), and includes extra recognizable airports
-// beyond the playable set (see utils/airports.ts for details).
+// joins the Daily Challenge pool. Its autocomplete searches IATA code, then
+// town, then airport name, then country (see suggestionMatching.ts), over
+// about 4,000 airports, loaded when the mode is picked (utils/worldAirports.ts);
+// the smaller AIRPORT_SUGGESTIONS stands in until then.
 
 // Autocomplete pool per mode. A Record keyed by GameMode (rather than a
 // ternary chain) makes TypeScript flag any new mode that lacks a pool. These
@@ -118,6 +117,18 @@ function App({ onGameActiveChange }: { onGameActiveChange?: (active: boolean) =>
   // useGameState once selectDifficulty/startDailyChallenge is called.
   const [selectedMode, setSelectedMode] = useState<GameMode>('us')
   const difficultyTiers = getDifficulties(selectedMode)
+
+  // Airports' full guess list, fetched once the mode is picked. Set once, so
+  // the pool's identity stays stable for the memoized CityGuessInput.
+  const [airportPool, setAirportPool] = useState<SuggestionPool>(AIRPORT_SUGGESTIONS)
+  const wantAirports = selectedMode === 'airports' || state.mode === 'airports'
+  useEffect(() => {
+    if (!wantAirports) return
+    let live = true
+    // On failure the smaller built-in list stays; the next pick retries.
+    loadWorldAirportSuggestions().then(pool => { if (live) setAirportPool(pool) }, () => {})
+    return () => { live = false }
+  }, [wantAirports])
 
   // Islands-only: how many of the active island's hints the player has revealed
   // this round (reset per round via the roundToken effect below).
@@ -575,7 +586,7 @@ function App({ onGameActiveChange }: { onGameActiveChange?: (active: boolean) =>
             }}>
               <CityGuessInput
                 onSubmit={handleGuess}
-                citySuggestions={SUGGESTION_POOLS[state.mode ?? 'us']}
+                citySuggestions={state.mode === 'airports' ? airportPool : SUGGESTION_POOLS[state.mode ?? 'us']}
                 placeholder={INPUT_PLACEHOLDERS[state.mode ?? 'us']}
               />
               {activeCity?.hints && activeCity.hints.length > 0 && (
