@@ -4,12 +4,13 @@ import { supabase, isSupabaseConfigured } from '../lib/supabase'
 import { StatsPage } from './StatsPage'
 
 // A small persistent control that lives in the bottom-right corner on every
-// screen. Clicking it always opens a small menu (Blog, plus either "Sign in"
-// or Stats/Sign out depending on session) — Blog needs to be reachable by
-// signed-out visitors too, so the old "guest click jumps straight to the
-// email popup" behavior became a menu item instead. Signed in, the bubble
-// becomes an initial-avatar; "Sign in" opens a centered popup asking for an
-// email, and we send a Supabase magic link.
+// screen (top-right during a game on a phone, see index.css). Clicking it
+// always opens a small menu (Blog, plus either "Sign in" or Stats/Sign out
+// depending on session) — Blog needs to be reachable by signed-out visitors
+// too, so the old "guest click jumps straight to the email popup" behavior
+// became a menu item instead. Signed in, the bubble becomes an initial-avatar;
+// "Sign in" opens a centered popup asking for an email, and we send a Supabase
+// magic link.
 //
 // Entirely self-contained: it manages its own session via supabase.auth and
 // renders nothing when Supabase isn't configured (guest-only builds), so the
@@ -23,14 +24,45 @@ function isValidEmail(value: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)
 }
 
-export function AuthBubble({ onNavigate, hideBlogLink = false }: { onNavigate: (path: string) => void; hideBlogLink?: boolean }) {
+// A sign-in link that fails redirects back with these in the URL hash (or the
+// query string).
+const LINK_ERROR_PARAMS = ['error', 'error_code', 'error_description']
+
+// The message to show for a failed sign-in link, or null if the URL carries no
+// error. Both messages are ours: anyone can craft a link, so text from the URL
+// is never shown.
+function readLinkError(): string | null {
+  if (!isSupabaseConfigured) return null
+  const { search, hash } = window.location
+  const params = [new URLSearchParams(search), new URLSearchParams(hash.slice(1))]
+  if (!params.some(p => LINK_ERROR_PARAMS.some(key => p.has(key)))) return null
+  return params.some(p => p.get('error_code') === 'otp_expired')
+    ? "That sign-in link has expired or was already used. Enter your email to get a new one."
+    : "That sign-in link didn't work. Enter your email to get a new one."
+}
+
+// Drops the error params so a reload doesn't complain again. Filters the raw
+// text rather than re-serialising, which would turn ?debug into ?debug=.
+function stripLinkError() {
+  const strip = (part: string) => part.slice(1).split('&')
+    .filter(pair => pair && !LINK_ERROR_PARAMS.includes(pair.split('=')[0]))
+    .join('&')
+  const { pathname, search, hash } = window.location
+  const query = strip(search)
+  const fragment = strip(hash)
+  window.history.replaceState(window.history.state, '', pathname + (query && `?${query}`) + (fragment && `#${fragment}`))
+}
+
+export function AuthBubble({ onNavigate, gameActive = false }: { onNavigate: (path: string) => void; gameActive?: boolean }) {
   const [session, setSession] = useState<Session | null>(null)
-  const [popup, setPopup] = useState<Popup>('closed')
+  // Read once on mount, before the effect below cleans the URL.
+  const [linkError] = useState(readLinkError)
+  const [popup, setPopup] = useState<Popup>(linkError ? 'email' : 'closed')
   const [menuOpen, setMenuOpen] = useState(false)
   const [showStats, setShowStats] = useState(false)
   const [email, setEmail] = useState('')
   const [sending, setSending] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(linkError)
   const emailInputRef = useRef<HTMLInputElement>(null)
 
   // Track the session: current value on mount, then live updates (the magic
@@ -44,6 +76,10 @@ export function AuthBubble({ onNavigate, hideBlogLink = false }: { onNavigate: (
     })
     return () => sub.subscription.unsubscribe()
   }, [])
+
+  useEffect(() => {
+    if (linkError) stripLinkError()
+  }, [linkError])
 
   // Close popup/menu on Escape.
   useEffect(() => {
@@ -92,7 +128,11 @@ export function AuthBubble({ onNavigate, hideBlogLink = false }: { onNavigate: (
 
   // In a guest-only build (no Supabase) Blog is the menu's only item, so with
   // it hidden mid-game the bubble would open an empty menu — hide it instead.
-  if (hideBlogLink && !isSupabaseConfigured) return null
+  if (gameActive && !isSupabaseConfigured) return null
+
+  // Position and size come from index.css: they depend on the screen width,
+  // which inline styles can't test.
+  const inGame = gameActive ? ' in-game' : ''
 
   return (
     <>
@@ -100,15 +140,12 @@ export function AuthBubble({ onNavigate, hideBlogLink = false }: { onNavigate: (
           be reachable by signed-out visitors (and guest-only builds with no
           Supabase configured at all), not just an "email popup" shortcut. */}
       <button
+        className={`account-button${inGame}`}
         onClick={() => { setSignOutError(null); setMenuOpen(o => !o) }}
         aria-label={session ? 'Account' : isSupabaseConfigured ? 'Sign in' : 'Menu'}
         style={{
           position: 'fixed',
-          bottom: '1rem',
-          right: '1rem',
           zIndex: 50,
-          width: '3rem',
-          height: '3rem',
           borderRadius: '50%',
           border: `1px solid ${session ? ACCENT : 'rgba(255,255,255,0.2)'}`,
           background: session ? ACCENT : 'rgba(20,20,20,0.85)',
@@ -144,10 +181,9 @@ export function AuthBubble({ onNavigate, hideBlogLink = false }: { onNavigate: (
           <div onClick={() => setMenuOpen(false)} style={backdropStyle(false)} />
           <div
             role="menu"
+            className={`account-menu${inGame}`}
             style={{
               position: 'fixed',
-              bottom: '4.25rem',
-              right: '1rem',
               zIndex: 60,
               minWidth: '13rem',
               background: '#1a1a1a',
@@ -158,7 +194,7 @@ export function AuthBubble({ onNavigate, hideBlogLink = false }: { onNavigate: (
             }}
           >
             {/* Hidden mid-round: opening the blog unmounts the game and loses it. */}
-            {!hideBlogLink && (
+            {!gameActive && (
               <button
                 onClick={() => { setMenuOpen(false); onNavigate('/blog') }}
                 role="menuitem"
@@ -213,6 +249,8 @@ export function AuthBubble({ onNavigate, hideBlogLink = false }: { onNavigate: (
               zIndex: 70,
               width: 'calc(100vw - 2rem)',
               maxWidth: '22rem',
+              // Or the padding is added to the width and it overflows a phone.
+              boxSizing: 'border-box',
               transform: 'translate(-50%, -50%)',
               transformOrigin: 'bottom right',
               background: '#161616',

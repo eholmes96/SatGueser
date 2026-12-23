@@ -1,5 +1,10 @@
 import { supabase } from './supabase'
-import type { DailyRoundResult } from '../utils/dailyChallengeStorage'
+import {
+  assignStoredRun,
+  getDailyChallengeStorage,
+  markDailySynced,
+} from '../utils/dailyChallengeStorage'
+import { acceptedDailyDateKeys } from '../utils/easternDate'
 
 // Client half of the daily submission. Sends the finished run to the
 // /api/submit-daily Vercel Function, which authenticates the user, re-derives
@@ -11,7 +16,10 @@ import type { DailyRoundResult } from '../utils/dailyChallengeStorage'
 //
 // This is best-effort and non-blocking: guests (no Supabase session) simply
 // skip it and keep their localStorage record, and a network/server error
-// is swallowed so a failed sync never breaks the end-of-game UI.
+// is swallowed so a failed sync never breaks the end-of-game UI. The record
+// stays marked unsynced, so syncDaily can send it again (on its own after a few
+// seconds, then on watchDailySync's triggers) for as long as the server still
+// accepts its date.
 
 export interface DailySubmitResult {
   totalScore: number
@@ -19,40 +27,148 @@ export interface DailySubmitResult {
   bestStreak: number
 }
 
-export async function submitDailyRun(
-  dateKey: string,
-  rounds: DailyRoundResult[]
+// Requests in flight, runs the server has refused for good during this page
+// load, and the retries left for failed ones, all keyed by user and date.
+const inFlight = new Map<string, Promise<DailySubmitResult | null>>()
+const rejected = new Set<string>()
+const retries = new Map<string, { failures: number; timer?: ReturnType<typeof setTimeout> }>()
+
+// A phone locked during an upload comes back to a request that is still dying:
+// the return to the tab joins it, so none of watchDailySync's triggers would try
+// again once it has failed.
+const RETRY_DELAYS_MS = [5_000, 30_000]
+
+type OnStreak = (streak: number) => void
+
+function retryLater(key: string, onStreak?: OnStreak) {
+  const retry = retries.get(key) ?? { failures: 0 }
+  if (retry.timer !== undefined || retry.failures >= RETRY_DELAYS_MS.length) return
+  retry.timer = setTimeout(() => {
+    retry.timer = undefined
+    // Reads storage afresh and applies every skip rule, so it does no harm if
+    // something else has sent the run meanwhile.
+    syncDaily(getDailyChallengeStorage(), { onStreak })
+  }, RETRY_DELAYS_MS[retry.failures++])
+  retries.set(key, retry)
+}
+
+// Sends the stored Daily if it still needs sending and belongs to the signed-in
+// account (see DailyChallengeStorage). `storage` is a parameter because at game
+// over the save itself may have failed, and the run must still be sent.
+// `justPlayed` means this player has this moment finished the run, signed in or
+// not. `onStreak` gets the streak to show whenever this call learns a new one.
+export async function syncDaily(
+  storage = getDailyChallengeStorage(),
+  { justPlayed = false, onStreak }: { justPlayed?: boolean; onStreak?: OnStreak } = {}
 ): Promise<DailySubmitResult | null> {
   if (!supabase) return null
 
   try {
-    const { data: { session } } = await supabase.auth.getSession()
-    if (!session) return null
+    const { data: { session }, error } = await supabase.auth.getSession()
+    // An expired session that can't be refreshed (offline) comes back as no
+    // session plus an error. Who is playing is unknown, not "a guest".
+    if (error) return null
 
-    const res = await fetch('/api/submit-daily', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${session.access_token}`,
-      },
-      body: JSON.stringify({
-        dateKey,
-        rounds: rounds.map(r => ({
-          cityName: r.cityName,
-          elapsedSeconds: r.elapsedSeconds,
-          wrongGuesses: r.wrongGuesses ?? 0,
-        })),
-      }),
-    })
-    // A 409 (stale_client) is handled like any other rejection: the local
-    // record stays, nothing is shown.
-    if (!res.ok) {
-      console.warn('submitDailyRun: server rejected submission', res.status)
-      return null
+    let run = storage
+    if (justPlayed) {
+      run = assignStoredRun(storage, session?.user.id ?? null)
+      // Straight away, so another player's number doesn't stay on screen while
+      // the request is out (or after it fails).
+      if (run.streak !== storage.streak) onStreak?.(run.streak)
     }
-    return (await res.json()) as DailySubmitResult
+    if (!session) return null
+    const userId = session.user.id
+
+    const last = run.lastCompleted
+    if (!last || last.synced) return null
+    if (!acceptedDailyDateKeys().includes(last.dateKey)) return null
+    // A run that is another account's must not land in this one.
+    if (run.account !== undefined && run.account !== userId) return null
+
+    const key = `${userId}:${last.dateKey}`
+    if (rejected.has(key)) return null
+    let request = inFlight.get(key)
+    if (!request) {
+      // The days before this run that no account has had yet. The server only
+      // honours them on an account's first Daily.
+      const priorStreak = (run.unclaimed ?? run.streak) - 1
+
+      request = (async () => {
+        try {
+          const res = await fetch('/api/submit-daily', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${session.access_token}`,
+            },
+            body: JSON.stringify({
+              dateKey: last.dateKey,
+              rounds: last.rounds.map(r => ({
+                cityName: r.cityName,
+                elapsedSeconds: r.elapsedSeconds,
+                wrongGuesses: r.wrongGuesses ?? 0,
+              })),
+              ...(priorStreak > 0 && { priorStreak }),
+            }),
+          })
+          if (!res.ok) {
+            // A bad payload or a stale client will be refused the same way again.
+            if (res.status === 400 || res.status === 409) rejected.add(key)
+            else retryLater(key, onStreak)
+            console.warn('syncDaily: server rejected submission', res.status)
+            return null
+          }
+          const result = (await res.json()) as DailySubmitResult
+          markDailySynced(last.dateKey, userId, result.currentStreak)
+          clearTimeout(retries.get(key)?.timer)
+          retries.delete(key)
+          return result
+        } catch (err) {
+          console.warn('syncDaily: request failed', err)
+          retryLater(key, onStreak)
+          return null
+        } finally {
+          inFlight.delete(key)
+        }
+      })()
+      inFlight.set(key, request)
+    }
+
+    const result = await request
+    if (result && result.currentStreak >= 1) onStreak?.(result.currentStreak)
+    return result
   } catch (err) {
-    console.warn('submitDailyRun: request failed', err)
+    console.warn('syncDaily: failed', err)
     return null
+  }
+}
+
+// Retries the stored Daily whenever it might now get through: on sign-in (or a
+// session found at load), on reconnecting, and on returning to the tab. Returns
+// a cleanup function.
+export function watchDailySync(onStreak: OnStreak): () => void {
+  if (!supabase) return () => {}
+
+  let stopped = false
+  const attempt = () => {
+    if (stopped) return
+    syncDaily(getDailyChallengeStorage(), { onStreak: streak => { if (!stopped) onStreak(streak) } })
+  }
+
+  const { data: { subscription } } = supabase.auth.onAuthStateChange(event => {
+    // Deferred: calling supabase.auth from inside this callback can deadlock.
+    if (event === 'INITIAL_SESSION' || event === 'SIGNED_IN') setTimeout(attempt, 0)
+  })
+  const onVisibility = () => {
+    if (document.visibilityState === 'visible') attempt()
+  }
+  window.addEventListener('online', attempt)
+  document.addEventListener('visibilitychange', onVisibility)
+
+  return () => {
+    stopped = true
+    subscription.unsubscribe()
+    window.removeEventListener('online', attempt)
+    document.removeEventListener('visibilitychange', onVisibility)
   }
 }

@@ -8,7 +8,7 @@ import type { Difficulty, GameMode } from '../utils/mapboxUtils'
 // instead; the caller falls back to the localStorage record when it
 // returns null (guest, Supabase not configured, or a fetch error).
 //
-// Best-effort and non-blocking, matching submitDailyRun/submitGameResult:
+// Best-effort and non-blocking, matching syncDaily/submitGameResult:
 // any error is swallowed and treated the same as "no session".
 export async function fetchServerHighScore(
   mode: GameMode,

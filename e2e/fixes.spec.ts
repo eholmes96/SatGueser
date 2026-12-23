@@ -157,3 +157,39 @@ test('APP-4 / BLOG-2: the Blog link is hidden mid-game, and the tab title resets
   await page.getByText('← Back to game').click()
   await expect(page).toHaveTitle('SatGueser — Guess the Place from Space')
 })
+
+// Real time, and clicked from inside the page: the title's 750ms hide timer has
+// to come due between the click on × and React re-rendering, a window of a few
+// milliseconds that neither the fake clock nor a driven mouse can aim at.
+test('× at any moment just after starting leaves the menu on screen', async ({ page }) => {
+  await page.route(/mapbox\.com/, route => route.request().url().includes('/styles/')
+    ? route.fulfill({ contentType: 'application/json', body: JSON.stringify({ version: 8, sources: {}, layers: [] }) })
+    : route.fulfill({ status: 204, body: '' }))
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Start Game' }).click()
+  await expect(page.getByRole('button', { name: /^Easy/ })).toBeVisible()
+  // A slow phone's CPU: React takes longer to re-render, which widens the
+  // window the race needs.
+  const devtools = await page.context().newCDPSession(page)
+  await devtools.send('Emulation.setCPUThrottlingRate', { rate: 8 })
+
+  const blankAt = await page.evaluate(async () => {
+    const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+    const button = (name: RegExp) => [...document.querySelectorAll('button')]
+      .find(b => name.test(b.getAttribute('aria-label') ?? b.textContent ?? ''))
+    const blank: number[] = []
+    for (let delay = 600; delay <= 1000; delay += 50) {
+      const started = performance.now()
+      button(/^Easy/)!.click()
+      while (performance.now() - started < delay) await sleep(1)
+      button(/Exit to menu/)!.click()
+      await sleep(1000)
+      if (!button(/^Easy/)) {
+        blank.push(delay)
+        break
+      }
+    }
+    return blank
+  })
+  expect(blankAt, 'delays (ms) after which × left nothing on screen').toEqual([])
+})

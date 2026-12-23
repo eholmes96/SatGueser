@@ -1,6 +1,7 @@
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react'
 import { useGameState, ROUNDS_PER_GAME } from './hooks/useGameState'
-import type { GameMode } from './utils/mapboxUtils'
+import { useVisibleHeight } from './hooks/useVisibleHeight'
+import type { City, GameMode } from './utils/mapboxUtils'
 import type { SuggestionPool } from './utils/suggestionMatching'
 import { MapReveal } from './components/MapReveal'
 import { CityGuessInput } from './components/CityGuessInput'
@@ -66,9 +67,9 @@ const MODE_CONFIG: Record<GameMode, { label: string }> = {
 }
 const MODES = Object.keys(MODE_CONFIG) as GameMode[]
 
-// Islands-only Hint UI. A revealed hint appears as a "received" text-message
-// bubble (rounded, with the bottom-left corner squared off as the tail),
-// stacked above the guess row.
+// A revealed place hint or a wrong guess's direction hint appears as a
+// "received" text-message bubble (rounded, with the bottom-left corner squared
+// off as the tail), stacked above the guess row.
 const hintBubbleStyle: React.CSSProperties = {
   maxWidth: 340,
   alignSelf: 'flex-start',
@@ -100,8 +101,20 @@ const hintButtonStyle = (disabled: boolean): React.CSSProperties => ({
   whiteSpace: 'nowrap',
 })
 
+// One bubble of the round's thread: a revealed place hint, or the distance and
+// direction of a wrong guess.
+type ThreadEntry = { kind: 'hint' | 'direction'; text: string }
+
+// The bubble for a wrong guess. A guessed name with no known coords (shouldn't
+// happen — every autocomplete pool carries coords) gets none, just the
+// existing shake-only feedback.
+function directionEntries(cityName: string, target: City): ThreadEntry[] {
+  const coords = getGuessCoords(cityName)
+  return coords ? [{ kind: 'direction', text: buildDirectionalHint(coords, target, cityName) }] : []
+}
+
 function App({ onGameActiveChange }: { onGameActiveChange?: (active: boolean) => void } = {}) {
-  const { state, startGame, startTimer, selectDifficulty, startDailyChallenge, submitGuess, nextRound, dailyStatus, isNewHighScore } = useGameState()
+  const { state, startGame, startTimer, pauseTimer, selectDifficulty, startDailyChallenge, submitGuess, nextRound, dailyStatus, isNewHighScore } = useGameState()
   const activeCity = state.cities[state.activeCityIndex]
   // The bar tracks the score clock, so it drops on each penalized wrong guess
   // while the zoom (MapReveal) keeps running on true time.
@@ -130,17 +143,25 @@ function App({ onGameActiveChange }: { onGameActiveChange?: (active: boolean) =>
     return () => { live = false }
   }, [wantAirports])
 
-  // Islands-only: how many of the active island's hints the player has revealed
-  // this round (reset per round via the roundToken effect below).
-  const [hintsShown, setHintsShown] = useState(0)
+  // This round's hint bubbles, oldest first: place hints (islands, airports) and
+  // one distance/direction hint per wrong guess (all modes), e.g. "2,445 mi ⬅️
+  // away from Los Angeles", so the player can see how they're converging. One
+  // list, so whichever was added last is at the bottom. Purely presentational,
+  // so it lives here rather than in GameState; reset at each round start below.
+  const [thread, setThread] = useState<ThreadEntry[]>([])
+  const hintsShown = thread.filter(e => e.kind === 'hint').length
 
-  // Distance/direction hint history for this round (all modes) — one entry per
-  // wrong guess, e.g. "2,445 mi ⬅️ away from Los Angeles". Purely presentational,
-  // so it lives here rather than in GameState; each wrong guess appends rather
-  // than replacing (so the player can see how they're converging), rendered
-  // like the islands hint thread below. Reset per round via the roundToken
-  // effect below.
-  const [directionHints, setDirectionHints] = useState<string[]>([])
+  // The thread scrolls when it outgrows its cap. Its outer element is
+  // column-reverse, where 0 is the bottom: go back there for each new entry,
+  // in case the player had scrolled up.
+  const threadRef = useRef<HTMLDivElement>(null)
+  // While the map has a card or notice up the thread is taken away, or on a
+  // short screen it would lie over the Retry button.
+  const [mapCovered, setMapCovered] = useState(false)
+  useLayoutEffect(() => {
+    if (threadRef.current) threadRef.current.scrollTop = 0
+  }, [thread, mapCovered])
+  useVisibleHeight()
 
   // Shared by the daily game-over screen and the pre-game recap card.
   const [copied, setCopied] = useState(false)
@@ -177,7 +198,9 @@ function App({ onGameActiveChange }: { onGameActiveChange?: (active: boolean) =>
 
   useEffect(() => {
     if (titleMode !== 'hiding') return
-    const t = setTimeout(() => setTitleMode('gone'), 750)
+    // Only from 'hiding': leaving the game just as this comes due must not take
+    // the menu away with it.
+    const t = setTimeout(() => setTitleMode(m => (m === 'hiding' ? 'gone' : m)), 750)
     return () => clearTimeout(t)
   }, [titleMode])
 
@@ -190,29 +213,29 @@ function App({ onGameActiveChange }: { onGameActiveChange?: (active: boolean) =>
   useEffect(() => {
     if (state.phase === 'playing' && prevPhaseRef.current !== 'playing') {
       setRoundToken(t => t + 1)
+      // A fresh thread. A resumed Daily round already has wrong guesses, whose
+      // hints come back; a new round has none.
+      setThread(state.wrongGuessNames.flatMap(name => directionEntries(name, activeCity)))
     }
     prevPhaseRef.current = state.phase
-  }, [state.phase])
-
-  // Fresh round → hide any hints revealed on the previous one.
-  useEffect(() => { setHintsShown(0); setDirectionHints([]) }, [roundToken])
+  }, [state.phase, state.wrongGuessNames, activeCity])
 
   // Wraps submitGuess to derive the directional hint on a wrong guess. Safe to
   // read activeCity from the closure: a wrong guess never changes the active
   // city (at most the wrong-guess count), so the captured value is still the
-  // current round's target. A guessed name
-  // with no known coords (shouldn't happen — every autocomplete pool carries
-  // coords) just degrades to the existing shake-only feedback.
+  // current round's target.
   const handleGuess = useCallback((cityName: string): boolean => {
     const correct = submitGuess(cityName)
     if (!correct && activeCity) {
-      const coords = getGuessCoords(cityName)
-      if (coords) {
-        setDirectionHints(prev => [...prev, buildDirectionalHint(coords, activeCity, cityName)])
-      }
+      setThread(prev => [...prev, ...directionEntries(cityName, activeCity)])
     }
     return correct
   }, [submitGuess, activeCity])
+
+  const revealHint = () => setThread(prev => {
+    const text = activeCity?.hints?.[prev.filter(e => e.kind === 'hint').length]
+    return text ? [...prev, { kind: 'hint', text }] : prev
+  })
 
   // The Next Round button never receives focus (the guess input it replaces
   // is unmounted), so Enter alone wouldn't trigger it without this listener.
@@ -270,7 +293,11 @@ function App({ onGameActiveChange }: { onGameActiveChange?: (active: boolean) =>
           city={activeCity}
           roundToken={roundToken}
           duration={ROUND_DURATION * 1000}
+          startElapsed={state.roundStartElapsed}
+          playing={state.phase === 'playing'}
           onRoundStart={startTimer}
+          onRoundPause={pauseTimer}
+          onCoverChange={setMapCovered}
           onError={DEBUG_ENABLED ? setMapError : undefined}
           debug={DEBUG_ENABLED}
         />
@@ -421,7 +448,14 @@ function App({ onGameActiveChange }: { onGameActiveChange?: (active: boolean) =>
                     onClick={startDailyChallenge}
                     style={primaryButtonLargeStyle}
                   >
-                    Play Daily Challenge
+                    {dailyStatus.resumeRound ? (
+                      <>
+                        Resume Daily Challenge
+                        <span style={{ display: 'block', fontSize: 13, fontWeight: 500, opacity: 0.7 }}>
+                          Round {dailyStatus.resumeRound} of {ROUNDS_PER_GAME}
+                        </span>
+                      </>
+                    ) : 'Play Daily Challenge'}
                   </button>
                 )
               ) : (
@@ -555,23 +589,26 @@ function App({ onGameActiveChange }: { onGameActiveChange?: (active: boolean) =>
       }}>
         {state.phase === 'playing' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', pointerEvents: 'auto', maxWidth: '92vw' }}>
-            {/* Revealed hint bubbles (islands only), stacked like a text thread. */}
-            {activeCity?.hints && hintsShown > 0 && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
-                {activeCity.hints.slice(0, hintsShown).map((h, i) => (
-                  <div key={i} style={hintBubbleStyle}>{h}</div>
-                ))}
-              </div>
-            )}
-            {/* Wrong-guess distance/direction hints (all modes) — same "received
-                text message" bubble thread as the islands hints above, one
-                entry per wrong guess so the player can see how they're
-                converging instead of losing earlier guesses. */}
-            {directionHints.length > 0 && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
-                {directionHints.map((hint, i) => (
-                  <div key={i} data-testid="direction-hint" style={hintBubbleStyle}>{hint}</div>
-                ))}
+            {/* The round's hints as one text thread. column-reverse around a
+                single inner column keeps the newest (bottom) end in view when
+                the cap shrinks (keyboard opening) or a resumed round restores
+                several at once. */}
+            {thread.length > 0 && (
+              <div ref={threadRef} style={{
+                // Not visibility: hidden — the empty space would still take
+                // clicks.
+                display: mapCovered ? 'none' : 'flex',
+                flexDirection: 'column-reverse',
+                overflowY: 'auto',
+                maxHeight: 'calc(var(--visible-height, 100dvh) * 0.35)',
+              }}>
+                <div style={{ flex: '0 0 auto', display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                  {thread.map((entry, i) => (
+                    <div key={i} data-testid={entry.kind === 'hint' ? 'place-hint' : 'direction-hint'} style={hintBubbleStyle}>
+                      {entry.text}
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
             <div style={{
@@ -591,7 +628,7 @@ function App({ onGameActiveChange }: { onGameActiveChange?: (active: boolean) =>
               />
               {activeCity?.hints && activeCity.hints.length > 0 && (
                 <button
-                  onClick={() => setHintsShown(n => Math.min(n + 1, activeCity.hints!.length))}
+                  onClick={revealHint}
                   disabled={hintsShown >= activeCity.hints.length}
                   style={hintButtonStyle(hintsShown >= activeCity.hints.length)}
                   aria-label="Reveal a hint"

@@ -8,20 +8,21 @@ Watch a satellite view slowly zoom out from a city, island, or airport, and race
 
 - Each game is 5 rounds. Every round shows a different place, starting fully zoomed in on a satellite view that gradually zooms out over 30 seconds.
 - Type a guess into the autocomplete input — the sooner you guess correctly, the more points you score. Guessing after the timer runs out scores 0 for that round.
+- The clock only runs while the satellite picture is showing. If the picture is slow to load or the connection drops, the clock waits, and a **Retry** button appears if it can't load.
 - **Difficulty**: Easy, Medium, or Hard, which controls how obscure the round's places are. Airports adds a fourth tier, **Extreme** ("Where?"), for places most people couldn't find on a map.
 - **Mode**: Daily Challenge, US Cities, Global, Islands, or Airports — pick before you start.
   - US mode draws from well-known American metros; Global mode adds international cities and matches guesses regardless of accents (e.g. typing "sao paulo" still matches "São Paulo, Brazil").
   - Islands mode guesses real islands instead of cities, each revealed at its own zoom level (51 islands: 12 easy, 20 medium, 19 hard; a tiny island like Key West and a landmass like Greenland can't share one zoom range). An optional **Hint** button next to the guess input reveals up to two clues per island, shown as chat-style bubbles; hints don't cost points.
   - Airports mode guesses real airports, shown as "{City} {Airport Name} (IATA code)" (e.g. "Chicago O'Hare (ORD)") — type the city, the airport's name, its 3-letter IATA code or its country and any of them autocompletes to the right answer, with IATA-code matches ranked highest, then city, then airport name, then country. You can guess any of about 4,000 airports with scheduled passenger flights (from [OurAirports](https://ourairports.com/data/)), so a wrong guess near the answer can steer you in. Each airport reveals at its own much tighter zoom range than cities, starting on the terminal rather than the runway. Like Islands, airports have an optional **Hint** button that reveals up to two clues as chat-style bubbles. There are 55 airports across four tiers: Easy (the world's busiest hubs), Medium, Hard (known places with unfamiliar airports) and Extreme (places most players have never heard of). Extreme rounds score 4x.
-  - Daily Challenge has no difficulty picker — everyone gets the same fixed 5-city set (2 easy/2 medium/1 hard, ~30% US/70% non-US) for the day, rotating at midnight Eastern time and playable once per day. Harder rounds score more (2x medium, 3x hard), and you can copy a shareable result once you finish. Airports is not part of the Daily Challenge pool.
+  - Daily Challenge has no difficulty picker — everyone gets the same fixed 5-city set (2 easy/2 medium/1 hard, ~30% US/70% non-US) for the day, rotating at midnight Eastern time and playable once per day. If you leave partway, **Resume Daily Challenge** picks up where you stopped, in the same browser and on the same day. The result is recorded as soon as round 5 ends. Harder rounds score more (2x medium, 3x hard), and you can copy a shareable result once you finish. Airports is not part of the Daily Challenge pool.
 - **New High Score** 🏅 — beating your personal best pops a banner on the game summary. Bests are tracked per mode and, for US/Global/Islands/Airports, per difficulty too (so each tier has its own record) — stored locally, so it works for guests too.
 
 ## Accounts, leaderboards & stats
 
-Optional — the game is fully playable as a guest, with progress and streaks stored in `localStorage`. Sign in with a passwordless email magic link (the account bubble in the bottom-right corner) to:
+Optional — the game is fully playable as a guest, with progress and streaks stored in `localStorage`. Sign in with a passwordless email magic link (the account bubble in the bottom-right corner; during a game on a phone it moves to the top-right) to:
 
 - **Get on the leaderboards** — your daily scores and streaks are recorded to a daily top-scores board and an all-time streak board, implemented as security-definer database functions that return only a display name and score (never email or raw round data). Public EXECUTE on them has been revoked (migration `20261019000000_lock_down_security_definer_functions.sql`) until a leaderboard UI ships, so nothing exposes them yet; for now the Stats page shows your own history.
-- **Keep your streak across devices** — once you're signed in, streaks become server-authoritative.
+- **Keep your streak across devices** — once you're signed in, streaks become server-authoritative. A streak you built as a guest carries over once, with the first Daily your account records, and if you finished today's Daily before signing in, it's sent to your account when you do.
 - **See your Stats** — open the account menu → **Stats** for a Daily score-over-time line chart and per-difficulty Games/Best/Avg cards for US Cities, Global, Islands, and Airports (including Extreme). Press **Esc** or the × in the top left to close it.
 
 Daily Challenge submissions go through a Vercel serverless function (`/api/submit-daily`) that re-derives the score from the day's deterministic city set and writes it with the Supabase service role — so a daily score can't be faked from the browser. US, Global, Islands, and Airports games draw random places (not comparable across players), so they're recorded as personal history under row-level security rather than a leaderboard. The database schema, RLS policies, and leaderboard functions live in `supabase/migrations/`.
@@ -43,7 +44,7 @@ cp .env.example .env.local
 
 Edit `.env.local` and set `VITE_MAPBOX_TOKEN` to a Mapbox public token (get one free at [account.mapbox.com/access-tokens](https://account.mapbox.com/access-tokens/)). `.env.local` is gitignored and should never be committed. The Mapbox public token ships in the browser bundle, so URL-restrict it in the Mapbox dashboard to your production domain(s) and `http://localhost:5173`.
 
-The backend (accounts, leaderboards, stats) is **optional** — leave the Supabase vars blank to run fully as a guest on `localStorage`. To enable it, set `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` (the `sb_publishable_…` key, from your Supabase project's API settings) and apply the migrations in `supabase/migrations/` via the Supabase SQL editor. See `.env.example` for the full list.
+The backend (accounts, leaderboards, stats) is **optional** — leave the Supabase vars blank to run fully as a guest on `localStorage`. To enable it, set `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` (the `sb_publishable_…` key, from your Supabase project's API settings) and apply the migrations in `supabase/migrations/` via the Supabase SQL editor, in filename order (never run an older one after a newer one). See `.env.example` for the full list.
 
 ```bash
 npm run dev
@@ -76,6 +77,36 @@ The `/api/submit-daily` function is pre-bundled from `functions-src/` into a sel
 ## Version history
 
 No formal releases/tags yet — this is a running log of notable changes, most recent first.
+
+**2026-12-23 — Phone fixes, resuming a Daily, and streaks that follow you**
+
+> **Before merging to production:** run `supabase/migrations/20261223000000_carry_over_guest_streak.sql` in Supabase. It includes everything in `20261130000000_daily_streak_out_of_order_guard.sql`, so if that one was never run, skip it. **Never run the older file after the new one:** submissions would start failing. If that happens, run the new file again.
+
+- **Phones:**
+  - Hints and wrong-guess arrows now share one thread, in the order they appeared. It scrolls, so a long list no longer crowds out the rest of the screen.
+  - During a game the account button moves to the top-right, so it no longer covers the Hint button.
+- **The clock runs only while you can see the picture:**
+  - "Loading satellite image…" shows during a slow load, and rounds start sooner when the image loads quickly.
+  - If the connection drops, the clock pauses and a **Retry** button appears. The round also picks up by itself once the picture can load.
+  - One piece of the picture that won't load no longer matters much: a round carries on without it, and at the start a stuck one usually delays things by about 3 seconds.
+  - Retry now really starts the load over, and the guess box keeps the cursor.
+- **Daily:**
+  - Leaving partway (×, reload or Back) no longer starts over. **Resume Daily Challenge** keeps your finished rounds and continues the current one with the same time and wrong guesses.
+  - It's recorded as soon as round 5 ends, so closing the tab on the last answer no longer loses the day or your streak.
+- **Signing in:**
+  - A guest streak carries over to your account, once, with the first Daily the account records.
+  - Today's Daily, finished before signing in, is sent to your account.
+  - A failed upload is tried again after a few seconds, and when you reconnect or come back to the tab, while the server still accepts that day.
+- **Airports:** towns can be typed without special letters ("tromso" finds Tromsø, "lodz" finds Łódź), and El Oued's airport now has a readable name.
+- **Also:**
+  - Spaces alone no longer open suggestions, and extra spaces don't stop a match.
+  - Curly apostrophes from phone keyboards work ("o’hare").
+  - A sign-in link that fails now says so and asks for your email again.
+  - Stats says when it couldn't load, with **Try again**, instead of showing no games.
+  - Pressing × just after starting a game no longer leaves a blank menu.
+- **Known limits:**
+  - A part-played Daily belongs to the browser, so on a shared device the next person resumes it.
+  - With a phone keyboard that only shrinks the visible area, the timer can be off screen above.
 
 **2026-12-04 — Airports: guess any of 4,000 airports**
 - Airports mode now lets you guess any of 4,010 airports with scheduled passenger flights, up from 122, including small regional and island airstrips. Answers are unchanged (still the 55 in `src/data/airports.json`). Before, 13 answers, Chicago O'Hare and Denver among them, had no other guessable airport within 300 miles; now Bora Bora has Raiatea 27 miles away, Madeira has Porto Santo, and Lukla has Tumling Tar.

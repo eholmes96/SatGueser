@@ -33,11 +33,11 @@ export interface RoundPlan { displayName: string; typed: string; difficulty: Dif
 // Opens the game and starts a run in `mode`. With holdMap, the map's style
 // request is held until the returned releaseMap() is called, so the round
 // clock can't start (used to test guesses made before it does).
-export async function startRun(page: Page, mode: ModeKey, { holdMap = false, path = '/' } = {}) {
+export async function startRun(page: Page, mode: ModeKey, { holdMap = false, path = '/', time = START } = {}) {
   let releaseMap = () => {}
   const mapReleased = holdMap ? new Promise<void>(resolve => { releaseMap = resolve }) : Promise.resolve()
 
-  await page.clock.install({ time: START })
+  await page.clock.install({ time })
   await page.addInitScript(() => { Math.random = () => 0.999 })
   await page.route(/mapbox\.com/, async route => {
     if (!route.request().url().includes('/styles/')) return route.fulfill({ status: 204, body: '' })
@@ -47,7 +47,7 @@ export async function startRun(page: Page, mode: ModeKey, { holdMap = false, pat
   await page.goto(path)
   // The clock runs in real time until paused; a minute ahead leaves room for
   // a slow page load (nothing on the menu is time-sensitive).
-  await page.clock.pauseAt(new Date(START.getTime() + 60_000))
+  await page.clock.pauseAt(new Date(time.getTime() + 60_000))
 
   const plan = await planRun(page, mode)
 

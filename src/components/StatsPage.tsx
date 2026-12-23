@@ -3,6 +3,7 @@ import type { Difficulty, Mode } from '../utils/mapboxUtils'
 import { DIFFICULTY_CONFIG, getDifficulties } from '../utils/difficultyConfig'
 import { supabase } from '../lib/supabase'
 import { ScoreLineChart, type ScorePoint } from './ScoreLineChart'
+import { secondaryButtonStyle } from './buttonStyles'
 
 // Full-screen player stats overlay, opened from the account menu. Mirrors the
 // main menu's Daily / US Cities / Global / Islands / Airports segmented
@@ -30,6 +31,12 @@ export function StatsPage({ onClose }: { onClose: () => void }) {
   const [tab, setTab] = useState<Tab>('daily')
   const [rows, setRows] = useState<ScorePoint[] | null>(null) // daily; null = loading
   const [games, setGames] = useState<GameRow[] | null>(null)  // us/global; null = loading
+  // A failed fetch is kept apart from an empty one, so an offline player isn't
+  // told they have no history. Bumping an attempt count refetches that query.
+  const [rowsFailed, setRowsFailed] = useState(false)
+  const [gamesFailed, setGamesFailed] = useState(false)
+  const [rowsAttempt, setRowsAttempt] = useState(0)
+  const [gamesAttempt, setGamesAttempt] = useState(0)
 
   // Escape closes the overlay, mirroring the top-left × button.
   useEffect(() => {
@@ -40,7 +47,7 @@ export function StatsPage({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     let active = true
-    if (!supabase) { setRows([]); setGames([]); return }
+    if (!supabase) { setRows([]); return }
 
     supabase
       .from('daily_results')
@@ -48,21 +55,31 @@ export function StatsPage({ onClose }: { onClose: () => void }) {
       .order('date_key', { ascending: true })
       .then(({ data, error }) => {
         if (!active) return
-        if (error) { console.warn('StatsPage: daily_results fetch failed', error.message); setRows([]) }
+        if (error) { console.warn('StatsPage: daily_results fetch failed', error.message); setRowsFailed(true) }
         else setRows((data ?? []).map(r => ({ dateKey: r.date_key as string, score: r.total_score as number })))
       })
+
+    return () => { active = false }
+  }, [rowsAttempt])
+
+  useEffect(() => {
+    let active = true
+    if (!supabase) { setGames([]); return }
 
     supabase
       .from('game_results')
       .select('mode, difficulty, total_score')
       .then(({ data, error }) => {
         if (!active) return
-        if (error) { console.warn('StatsPage: game_results fetch failed', error.message); setGames([]) }
+        if (error) { console.warn('StatsPage: game_results fetch failed', error.message); setGamesFailed(true) }
         else setGames((data ?? []) as GameRow[])
       })
 
     return () => { active = false }
-  }, [])
+  }, [gamesAttempt])
+
+  const retryRows = () => { setRowsFailed(false); setRowsAttempt(n => n + 1) }
+  const retryGames = () => { setGamesFailed(false); setGamesAttempt(n => n + 1) }
 
   const best = rows && rows.length ? Math.max(...rows.map(r => r.score)) : 0
 
@@ -153,7 +170,9 @@ export function StatsPage({ onClose }: { onClose: () => void }) {
 
         {tab === 'daily' && (
           <div>
-            {rows === null ? (
+            {rowsFailed ? (
+              <LoadFailed onRetry={retryRows} />
+            ) : rows === null ? (
               <Placeholder text="Loading…" />
             ) : rows.length === 0 ? (
               <Placeholder text="No Daily Challenge games recorded yet. Play today's challenge to start your history." />
@@ -175,7 +194,9 @@ export function StatsPage({ onClose }: { onClose: () => void }) {
         )}
 
         {tab !== 'daily' && (
-          games === null
+          gamesFailed
+            ? <LoadFailed onRetry={retryGames} />
+            : games === null
             ? <Placeholder text="Loading…" />
             : <DifficultyCards mode={tab} games={games} />
         )}
@@ -258,7 +279,17 @@ function Stat({ label, value }: { label: string; value: string }) {
   )
 }
 
-function Placeholder({ text }: { text: string }) {
+function LoadFailed({ onRetry }: { onRetry: () => void }) {
+  return (
+    <Placeholder text="Couldn't load your stats. Check your connection and try again.">
+      <div style={{ marginTop: '1.25rem' }}>
+        <button onClick={onRetry} style={secondaryButtonStyle}>Try again</button>
+      </div>
+    </Placeholder>
+  )
+}
+
+function Placeholder({ text, children }: { text: string; children?: React.ReactNode }) {
   return (
     <div style={{
       textAlign: 'center',
@@ -268,6 +299,7 @@ function Placeholder({ text }: { text: string }) {
       lineHeight: 1.5,
     }}>
       {text}
+      {children}
     </div>
   )
 }

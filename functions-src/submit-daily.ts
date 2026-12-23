@@ -6,9 +6,9 @@ import { createClient } from '@supabase/supabase-js'
 // and keeps this file loadable unbundled.
 import citiesV2Json from '../src/Cities_v2.json' with { type: 'json' }
 import type { CityWithPoints } from '../src/utils/mapboxUtils'
-import { buildDailyChallengeCities } from '../src/utils/dailyChallenge'
+import { buildDailyChallengeCities, DAILY_CHALLENGE_EPOCH_DATE_KEY } from '../src/utils/dailyChallenge'
 import { scoreRound, ROUND_DURATION } from '../src/utils/scoring'
-import { getEasternDateKey } from '../src/utils/easternDate'
+import { acceptedDailyDateKeys, daysBetween } from '../src/utils/easternDate'
 
 // Server-side writer for a Daily Challenge submission — the trusted half of the
 // anti-cheat design. The daily leaderboard is the app's one competitive surface,
@@ -30,6 +30,11 @@ import { getEasternDateKey } from '../src/utils/easternDate'
 // there's no per-guess server round-trip), so a determined reverse-engineer
 // could still submit elapsedSeconds=0. That's the inherent ceiling for a
 // client-authoritative-answer game; everything short of it is enforced here.
+//
+// The one other number taken from the client is priorStreak (Dailies finished
+// as a guest before signing in). Nothing can verify it, so it's capped at the
+// number of days that have existed, and the database only honours it for an
+// account's first recorded Daily.
 
 const allCities = citiesV2Json as CityWithPoints[]
 
@@ -52,13 +57,9 @@ interface SubmitBody {
   dateKey: string
   // cityName is absent from clients built before the staleness check existed.
   rounds: { elapsedSeconds: number; wrongGuesses?: number; cityName?: string }[]
+  // Consecutive Dailies finished as a guest immediately before this one.
+  priorStreak?: number
 }
-
-// A run that starts just before midnight Eastern is stamped (by the client)
-// with the day it started, and may only finish after the rollover. For this
-// long after midnight the previous day's key is still accepted, so such a run
-// isn't silently dropped. Kept short: it's not meant to enable back-filling.
-const MIDNIGHT_GRACE_MS = 15 * 60_000
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') {
@@ -80,12 +81,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   // Submissions are only accepted for the current Eastern day (or, briefly
   // after midnight, the day that just ended — see MIDNIGHT_GRACE_MS). This
   // both stops back-filling old days and makes the streak math well-defined.
-  const now = Date.now()
-  const acceptedDateKeys = [
-    getEasternDateKey(new Date(now)),
-    getEasternDateKey(new Date(now - MIDNIGHT_GRACE_MS)),
-  ]
-  if (!dateKey || !acceptedDateKeys.includes(dateKey)) {
+  if (!dateKey || !acceptedDailyDateKeys().includes(dateKey)) {
     return res.status(400).json({ error: 'Submission must be for the current daily date' })
   }
   if (!Array.isArray(rounds)) {
@@ -153,12 +149,42 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const totalScore = verifiedRounds.reduce((sum, r) => sum + r.score, 0)
 
   // --- Persist atomically (insert + streak) via the service-role RPC -------
-  const { data, error } = await admin.rpc('submit_daily_run', {
+  const rawPrior = body?.priorStreak
+  const priorStreak = typeof rawPrior === 'number' && Number.isInteger(rawPrior) && rawPrior > 0
+    // Nobody can have played more days than existed before this one.
+    ? Math.min(rawPrior, daysBetween(DAILY_CHALLENGE_EPOCH_DATE_KEY, dateKey))
+    : 0
+
+  const run = {
     p_user_id: userId,
     p_date_key: dateKey,
     p_total_score: totalScore,
     p_rounds: verifiedRounds,
-  })
+  }
+  // Only named when there is one, so an ordinary submission never depends on
+  // whether the migration that added the parameter has been run yet.
+  let { data, error } = await admin.rpc(
+    'submit_daily_run',
+    priorStreak > 0 ? { ...run, p_prior_streak: priorStreak } : run,
+  )
+
+  // PGRST202: PostgREST knows no function with that parameter (the migration
+  // hasn't been run, or its schema cache is stale).
+  if (priorStreak > 0 && error?.code === 'PGRST202') {
+    console.error('submit-daily: submit_daily_run does not accept p_prior_streak', error)
+    const { data: profile, error: profileError } = await admin
+      .from('profiles')
+      .select('last_daily_date_key')
+      .eq('id', userId)
+      .maybeSingle()
+    // A carry-over happens only on an account's first recorded Daily. Writing
+    // that Daily without it would use it up for good, so unless the account is
+    // known to be past that, write nothing and let the client retry.
+    if (profileError || !profile?.last_daily_date_key) {
+      return res.status(503).json({ error: 'migration_pending' })
+    }
+    ;({ data, error } = await admin.rpc('submit_daily_run', run))
+  }
 
   if (error) {
     console.error('submit-daily: submit_daily_run failed', error)
