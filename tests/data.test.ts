@@ -120,6 +120,17 @@ describe('full airport guess list (worldAirports.json)', () => {
     }
   })
 
+  // Some OurAirports names carry a second script, which a player can't read
+  // or type; fix those in scripts/airport-name-fixes.json.
+  it('writes every name in Latin script', () => {
+    const rows = worldAirportsJson as { iata: string; name: string; towns: string[]; official?: string; also?: string[] }[]
+    const latin = /^[\u0020-\u024f\u1e00-\u1eff\u2000-\u206f]*$/
+    const bad = rows.flatMap(a => [a.name, ...a.towns, a.official ?? '', ...(a.also ?? [])]
+      .filter(s => !latin.test(s))
+      .map(s => `${a.iata} ${s}`))
+    expect(bad).toEqual([])
+  })
+
   it('includes every airport from the smaller built-in list under the same name', () => {
     for (const e of AIRPORT_SUGGESTIONS) expect(displays, e.display).toContain(e.display)
   })
@@ -138,6 +149,22 @@ describe('full airport guess list (worldAirports.json)', () => {
       const near = (miles: number) => world.filter(a => a.iata !== answer.name.toUpperCase() && haversineMiles(answer.points[0], a) <= miles).length
       expect(near(300) >= 3 || near(1000) >= 20, answer.displayName).toBe(true)
     }
+  })
+})
+
+describe('guess pools', () => {
+  // normalize() is also the key for answer matching and guessCoords, so two
+  // names it folds together would count as the same guess.
+  it.each([
+    ['US', US_CITIES],
+    ['Global', GLOBAL_CITIES],
+    ['Daily', DAILY_CITIES],
+    ['Islands', ISLAND_NAMES],
+    ['small airport list', AIRPORT_SUGGESTIONS.map(e => e.display)],
+    ['full airport list', WORLD_AIRPORT_SUGGESTIONS.map(e => e.display)],
+  ])('%s: display names stay distinct once normalized', (_pool, names) => {
+    const keys = names.map(normalize)
+    expect(keys.filter((k, i) => keys.indexOf(k) !== i)).toEqual([])
   })
 })
 

@@ -62,7 +62,10 @@ function fieldValues(entry: SuggestionEntry): string[] {
 // Plain strings (or single-field, tier-0 entries) only ever produce
 // "prefix matches, then substring matches".
 export function getSuggestions(query: string, pool: SuggestionPool): string[] {
-  if (query.length < MIN_CHARS) return []
+  // Padding doesn't count towards the minimum, or "   " and "a  " would list
+  // things. A trailing space after letters does, so "el " still finds El Paso.
+  const typed = query.trimStart().replace(/\s+/g, ' ')
+  if (typed.length < MIN_CHARS) return []
   const q = normalize(query)
 
   const buckets = new Map<number, string[]>()
