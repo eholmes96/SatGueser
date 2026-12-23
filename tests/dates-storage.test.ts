@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { daysBetween, getEasternDateKey, previousDateKey } from '../src/utils/easternDate'
-import { getDailyChallengeStorage, getTodayStatus, recordCompletion, resetDailyChallengeStorage, saveStreak } from '../src/utils/dailyChallengeStorage'
+import { acceptedDailyDateKeys, daysBetween, getEasternDateKey, MIDNIGHT_GRACE_MS, previousDateKey } from '../src/utils/easternDate'
+import { assignRun, assignStoredRun, getDailyChallengeStorage, getTodayStatus, markDailySynced, recordCompletion, resetDailyChallengeStorage } from '../src/utils/dailyChallengeStorage'
 import { getHighScore, highScoreKey, recordHighScore } from '../src/utils/highScores'
 
 describe('Eastern date keys', () => {
@@ -11,6 +11,12 @@ describe('Eastern date keys', () => {
     expect(getEasternDateKey(new Date('2026-11-02T04:30:00Z'))).toBe('2026-11-01')
     expect(getEasternDateKey(new Date('2026-11-02T05:01:00Z'))).toBe('2026-11-02')
     expect(getEasternDateKey(new Date('2027-03-14T04:59:00Z'))).toBe('2027-03-13')
+  })
+
+  it('accepts the previous day only during the grace period after midnight', () => {
+    const midnight = Date.parse('2026-11-17T05:00:00Z') // 00:00 EST
+    expect(acceptedDailyDateKeys(midnight + MIDNIGHT_GRACE_MS - 1)).toEqual(['2026-11-17', '2026-11-16'])
+    expect(acceptedDailyDateKeys(midnight + MIDNIGHT_GRACE_MS)).toEqual(['2026-11-17', '2026-11-17'])
   })
 
   it('steps back across month and year boundaries', () => {
@@ -68,23 +74,11 @@ describe('daily completion record', () => {
     try {
       const updated = recordCompletion('2026-11-01', run(100))
       expect(updated).toMatchObject({ streak: 1, lastCompleted: { dateKey: '2026-11-01', totalScore: 100 } })
-      expect(() => saveStreak(7)).not.toThrow()
+      expect(() => markDailySynced('2026-11-01', 'user-a', 7)).not.toThrow()
     } finally {
       setItem.mockRestore()
     }
     expect(getTodayStatus('2026-11-01').completed).toBe(false) // nothing was saved
-  })
-
-  it('saves the server streak without touching the completion record', () => {
-    recordCompletion('2026-11-01', run(100))
-    saveStreak(6)
-    expect(getDailyChallengeStorage()).toMatchObject({ streak: 6, lastCompleted: { dateKey: '2026-11-01', totalScore: 100 } })
-    saveStreak(-1)
-    saveStreak(2.5)
-    saveStreak(NaN)
-    expect(getDailyChallengeStorage().streak).toBe(6)
-    // The next consecutive day builds on the saved streak.
-    expect(recordCompletion('2026-11-02', run(200)).streak).toBe(7)
   })
 
   it('does not count an earlier day as completed today', () => {
@@ -96,6 +90,103 @@ describe('daily completion record', () => {
     recordCompletion('2026-11-01', run(100))
     resetDailyChallengeStorage()
     expect(getTodayStatus('2026-11-01').completed).toBe(false)
+  })
+})
+
+describe('daily sync fields', () => {
+  const DAILY_KEY = 'satgueser.dailyChallenge.v1'
+  const put = (value: unknown) => localStorage.setItem(DAILY_KEY, JSON.stringify(value))
+
+  it('marks a sent run, with the account and the server streak', () => {
+    recordCompletion('2026-11-01', run(100))
+    markDailySynced('2026-11-01', 'user-a', 12)
+    expect(getDailyChallengeStorage()).toMatchObject({
+      account: 'user-a', streak: 12, lastCompleted: { dateKey: '2026-11-01', totalScore: 100, synced: true },
+    })
+  })
+
+  it('ignores a streak that is not a positive integer', () => {
+    recordCompletion('2026-11-01', run(100))
+    for (const junk of [0, -1, 2.5, NaN]) markDailySynced('2026-11-01', 'user-a', junk)
+    expect(getDailyChallengeStorage()).toMatchObject({ account: 'user-a', streak: 1 })
+  })
+
+  it('leaves a later record alone', () => {
+    recordCompletion('2026-11-02', run(100))
+    const before = getDailyChallengeStorage()
+    markDailySynced('2026-11-01', 'user-a', 12)
+    expect(getDailyChallengeStorage()).toEqual(before)
+  })
+
+  it('keeps account and streak, but marks nothing, when the run itself was never saved', () => {
+    recordCompletion('2026-11-01', run(100))
+    markDailySynced('2026-11-02', 'user-a', 2)
+    const stored = getDailyChallengeStorage()
+    expect(stored).toMatchObject({ account: 'user-a', streak: 2 })
+    expect(stored.lastCompleted?.synced).toBeUndefined()
+  })
+
+  it('carries the account on a consecutive day and drops it when the streak restarts', () => {
+    recordCompletion('2026-11-01', run(100))
+    markDailySynced('2026-11-01', 'user-a', 5)
+    const next = recordCompletion('2026-11-02', run(200))
+    expect(next).toMatchObject({ account: 'user-a', streak: 6 })
+    expect(next.lastCompleted?.synced).toBeUndefined()
+    const restarted = recordCompletion('2026-11-04', run(300))
+    expect(restarted.streak).toBe(1)
+    expect(restarted.account).toBeUndefined()
+    expect(getDailyChallengeStorage().account).toBeUndefined()
+  })
+
+  it('counts the days no account has been credited with', () => {
+    expect(recordCompletion('2026-11-01', run(100)).unclaimed).toBe(1)
+    expect(recordCompletion('2026-11-02', run(100)).unclaimed).toBe(2)
+    markDailySynced('2026-11-02', 'user-a', 9)
+    expect(getDailyChallengeStorage().unclaimed).toBe(0)
+    expect(recordCompletion('2026-11-03', run(100))).toMatchObject({ unclaimed: 1, streak: 10 })
+    expect(recordCompletion('2026-11-05', run(100))).toMatchObject({ unclaimed: 1, streak: 1 })
+  })
+
+  it('reads a record from an older version as wholly unclaimed', () => {
+    put({ version: 1, streak: 4, lastCompleted: { dateKey: '2026-11-01', totalScore: 100, rounds: [] } })
+    expect(recordCompletion('2026-11-02', run(100))).toMatchObject({ unclaimed: 5, streak: 5 })
+  })
+
+  const base = { version: 1 as const, streak: 4, unclaimed: 3, lastCompleted: { dateKey: '2026-11-02', ...run(100) } }
+
+  it('assigns a finished run to whoever is signed in', () => {
+    expect(assignRun(base, null)).toBe(base)
+    expect(assignRun(base, 'a')).toEqual({ ...base, account: 'a' })
+    const owned = { ...base, account: 'a' }
+    expect(assignRun(owned, 'a')).toBe(owned)
+    expect(assignRun(owned, 'b')).toEqual({ ...base, account: 'b', unclaimed: 1, streak: 1 })
+    expect(assignRun(owned, null)).toStrictEqual({ ...base, unclaimed: 1 })
+  })
+
+  it('never reassigns a run the server has, or a history with no run', () => {
+    const sent = { ...base, account: 'a', lastCompleted: { ...base.lastCompleted, synced: true } }
+    expect(assignRun(sent, 'b')).toBe(sent)
+    expect(assignRun(sent, null)).toBe(sent)
+    const none = { version: 1 as const, streak: 0 }
+    expect(assignRun(none, 'a')).toBe(none)
+  })
+
+  it('saves the assignment only when the run itself was saved', () => {
+    const yesterday = recordCompletion('2026-11-01', run(100))
+    const unsaved = { ...base, account: 'a' }
+    expect(assignStoredRun(unsaved, 'b')).toMatchObject({ account: 'b', streak: 1 })
+    expect(getDailyChallengeStorage()).toEqual(yesterday)
+    const saved = recordCompletion('2026-11-02', run(200))
+    assignStoredRun(saved, 'b')
+    expect(getDailyChallengeStorage()).toEqual({ ...saved, account: 'b' })
+  })
+
+  it('drops a junk sync field without discarding the record', () => {
+    const record = { dateKey: '2026-11-01', totalScore: 100, rounds: [] }
+    for (const unclaimed of ['2', -1, 1.5, null]) {
+      put({ version: 1, streak: 4, account: 7, unclaimed, lastCompleted: { ...record, synced: 'yes' } })
+      expect(getDailyChallengeStorage()).toStrictEqual({ version: 1, streak: 4, lastCompleted: record })
+    }
   })
 })
 

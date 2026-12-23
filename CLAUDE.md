@@ -20,7 +20,7 @@ Satellite-zoom geography guessing game. Players watch a satellite view zoom out 
 | `npm run build:api` | Bundle `/api/submit-daily` from `functions-src/` via `scripts/build-api.mjs` |
 | `npm run lint` | Run oxlint |
 | `npm test` | Unit tests (vitest, `tests/`): scoring, Daily picks, dates/storage, geo, autocomplete, dataset invariants, the submit-daily handler |
-| `npm run test:e2e` | Browser tests (Playwright, `e2e/`): a full game in all 5 modes on a fake clock, with Mapbox stubbed and Supabase off |
+| `npm run test:e2e` | Browser tests (Playwright, `e2e/`): a full game in all 5 modes on a fake clock, with Mapbox stubbed and Supabase off, plus Daily resume, map loading, phone layout and account tests |
 
 ## Env vars
 
@@ -41,10 +41,22 @@ Five modes: Daily Challenge, US Cities, Global Cities, Islands, Airports.
 - **US Cities / Global / Islands** — random picks from datasets, personal history only (not leaderboard), per-difficulty personal bests.
 - **Islands** — each island has its own satellite reveal zoom range (tuned by hand via `/dev` sandbox), two hints revealable as chat-style bubbles.
 - **Wrong guesses (all modes)** — each adds `WRONG_GUESS_PENALTY_SECONDS` (10/3s = −100 × multiplier) to the score clock while the zoom runs on true time; the score clock reaching 30s ends the round as a 0-point timeout. `scoreRound` in `src/utils/scoring.ts` is the single source of truth for both the client and `/api/submit-daily`.
+- **Resuming a Daily** — a part-played run is in localStorage under `satgueser.dailyProgress.v1` (`utils/dailyProgress.ts`); the finished record and streak are in `satgueser.dailyChallenge.v1`. Progress never goes backwards (a second tab can't roll it back), and scores aren't stored, only times and wrong guesses. A Daily is recorded and sent when round 5 ends, not at the Summary screen. Progress belongs to the browser, not the account: on a shared device the next person resumes it.
 - **Airports** — per-airport zoom + hints like Islands; never in the Daily pool. Only mode with a 4th **Extreme** tier (`getDifficulties(mode)` in `difficultyConfig.ts` is the source of truth for which tiers a mode shows). Every tier needs ≥5 entries (`ROUNDS_PER_GAME`) or the game breaks.
+
+### Round clock and map imagery
+- One rule in `MapReveal`: **the picture is visible and zooming if and only if the round clock runs.** `onRoundStart` starts or resumes the clock, `onRoundPause` (`pauseTimer`) holds it, and the zoom is timed with `Date.now()` like the clock so the two can't drift.
+- `utils/imageryHealth.ts` holds the counting rules for "is there a picture?" (tile loads and failures, hung requests, whether the raster source's TileJSON arrived). A failed TileJSON leaves no tiles, which mapbox-gl reports as all loaded, so don't rely on `areTilesLoaded()` alone. A camera move never refetches an errored tile, so `reloadSources` replaces the source. Not `source.reload()`: it refetches errored tiles too, but requests that never answered keep their slots, and once 16 hang the new ones are never sent.
+- Retry before the first `load` needs `setStyle(url, { diff: false })`: with diffing, the same URL requests nothing.
+- The hint thread is hidden while `MapReveal` shows a card or the loading notice (`onCoverChange`), or it would block Retry.
+- The thread's height cap uses `--visible-height` (`hooks/useVisibleHeight.ts`), because iOS doesn't shrink `dvh` when the keyboard opens. Known limit: with a keyboard that only shrinks the visual viewport, the timer can be off screen above.
 
 ### Serverless API
 `/api/submit-daily` is pre-bundled from `functions-src/` by `scripts/build-api.mjs` so it can reuse app scoring code without Vercel's per-file build choking on shared imports. It authenticates the player, re-derives the daily score server-side, and writes it with the service-role key. It accepts yesterday's date for 15 minutes after midnight Eastern (a run that straddles midnight), and answers 409 `stale_client` if the client's round `cityName`s don't match the day's draw. Cheap payload checks run before the Supabase Auth call. The `submit_daily_run` RPC ignores a date no later than the one the streak already counts, so a late submission can't reset it.
+
+A guest's streak arrives as `priorStreak` and goes to the RPC as `p_prior_streak`, which is honoured only while the account has never recorded a Daily (once per account). It can't be verified, so it's capped at the days that have existed. If the database doesn't have the parameter yet, the handler answers 503 `migration_pending` rather than use up an account's first Daily without it.
+
+**Who owns a run and its streak** (`utils/dailyChallengeStorage.ts`): anything credited to an account is that account's (`account`); days played signed out and not yet credited (`unclaimed`) go to the next account that signs in; anything a signed-in player finishes is theirs, even if the upload fails. `synced` marks a run the server has. `lib/submitDaily.ts` does the sending: `syncDaily` applies these rules (with retries), and `watchDailySync` calls it on sign-in, reconnect and return to the tab.
 
 ### Supabase
 Schema, RLS policies, and leaderboard/submit functions live in `supabase/migrations/`. Leaderboard functions are security-definer and expose only display name + score — never email or raw round data.
@@ -57,6 +69,7 @@ Supabase grants EXECUTE on every new `public` function to `anon` and `authentica
 - Airports: 55 playable airports in `src/data/airports.json` (15 easy / 16 medium / 13 hard / 11 extreme) with per-airport zoom + hints; `src/data/busiestAirportsExtra.json` adds 67 autocomplete-only (non-playable) busiest airports
 - Airports guess list: `src/data/worldAirports.json`, 4,010 guess-only airports (every OurAirports airport with an IATA code and scheduled service, plus the 122 above under their hand-written names), searchable by code, town, name and country. **Generated — don't edit by hand**: download OurAirports' `airports.csv` and `countries.csv` and run `node scripts/build-world-airports.mjs <folder>`; fix a bad name in `scripts/airport-name-fixes.json` and re-run. It's loaded as its own chunk when Airports mode is picked (`loadWorldAirportSuggestions` in `utils/airports.ts`), with the 122-entry list standing in until it arrives
 - Wrong guesses show live distance + compass direction to the answer
+- `normalize()` (`utils/textUtils.ts`) is the key for autocomplete and answer matching. It strips accents, folds letters that don't decompose (ø, ł, đ, ß and so on), curly apostrophes and dashes, and collapses spaces. Display names must stay unique after it (checked in `tests/data.test.ts`)
 
 ### `/dev` sandbox
 Not linked from the game UI. (Separately, adding `?debug` to the game URL shows map errors and a live map/round readout; it's off for players.) Lets you preview and tune per-city/island satellite zoom and map style, with a mode toggle (US Cities / Global / Islands / Airports) and per-tier grouping (Easy/Medium/Hard, plus Extreme for Airports and Undetermined for Islands; empty groups are hidden). Has a "Reset Daily Challenge" button for replaying without waiting for midnight rollover.
@@ -69,5 +82,6 @@ Markdown-based Tips & Tricks at `/blog` — frontmatter + `marked`, same content
 - README.md has a "Version history" section (most-recent-first dated changelog). Check it before assuming something is not done. Update it the same way after finishing new work.
 - Magic-link sign-in requires both the production URL and `http://localhost:5173/**` registered under Supabase → Authentication → URL Configuration.
 - Run `npm run lint`, `npm test` and `npm run test:e2e` before pushing. In cloud sessions, set `PW_CHROMIUM_PATH=/opt/pw-browsers/chromium` for the e2e run; locally, `npx playwright install chromium` once.
+- The e2e run starts two dev servers: Supabase off on `E2E_PORT` (default 5179), and on the next port one pointing at a made-up project, used by `e2e/accounts.spec.ts` with all requests stubbed. Set `E2E_PORT` to run two suites on one machine.
 - `tests/__golden__/` holds golden files: the Daily picks for every date to mid-2027, and autocomplete results for fixed queries. A failure there means a change altered which cities a day draws (which also changes server scoring) or how autocomplete ranks. Only regenerate with `npx vitest run -u` when that change is intended.
-- The e2e tests find elements by `data-testid` (`timer-fill`, `direction-hint`, `wrong-guesses`). Keep those attributes when refactoring.
+- The e2e tests find elements by `data-testid` (`timer-fill`, `direction-hint`, `wrong-guesses`), and by the map container's `data-state` (`idle`/`waiting`/`running`/`stalled`). Keep those attributes when refactoring.

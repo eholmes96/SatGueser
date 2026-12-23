@@ -6,6 +6,7 @@ import { ISLAND_NAMES } from '../src/utils/islands'
 import { AIRPORT_SUGGESTIONS } from '../src/utils/airports'
 import { WORLD_AIRPORT_SUGGESTIONS } from '../src/utils/worldAirports'
 import { normalize } from '../src/utils/textUtils'
+import worldAirportsJson from '../src/data/worldAirports.json'
 
 describe('getSuggestions', () => {
   it(`needs at least ${MIN_CHARS} characters and returns at most ${MAX_SUGGESTIONS}`, () => {
@@ -22,6 +23,44 @@ describe('getSuggestions', () => {
 
   it('ignores accents and case', () => {
     expect(getSuggestions('SAO PAULO', GLOBAL_CITIES)).toContain('São Paulo, Brazil')
+  })
+
+  it('finds names with letters a plain keyboard does not have', () => {
+    const cases = { tromso: 'TOS', bodo: 'BOO', lodz: 'LCJ', wroclaw: 'WRO', diyarbakir: 'DIY', ronne: 'RNN' }
+    for (const [query, code] of Object.entries(cases)) {
+      expect(getSuggestions(query, WORLD_AIRPORT_SUGGESTIONS).join('\n'), query).toContain(`(${code})`)
+    }
+  })
+
+  it('finds every airport by a plain-ASCII spelling of its town', () => {
+    // Folded here by hand, not with normalize(), so a letter it misses shows up.
+    const extra: Record<string, string> = {
+      ø: 'o', Ø: 'O', ł: 'l', Ł: 'L', đ: 'd', Đ: 'D', ð: 'd', Ð: 'D', ı: 'i', æ: 'ae', Æ: 'Ae',
+      œ: 'oe', Œ: 'Oe', ß: 'ss', þ: 'th', Þ: 'Th', '’': "'", '‘': "'", 'ʻ': "'", 'ʼ': "'", '–': '-', '—': '-', '‑': '-',
+    }
+    const plain = (s: string) => [...s.normalize('NFD').replace(/\p{M}/gu, '')].map(c => extra[c] ?? c).join('')
+    const world = worldAirportsJson as { iata: string; towns: string[] }[]
+    const missed: string[] = []
+    world.forEach((a, i) => {
+      const query = plain(a.towns[0])
+      // Each entry on its own: in the full list the result limit hides some.
+      const entry = WORLD_AIRPORT_SUGGESTIONS[i]
+      if (!/^[\x20-\x7e]+$/.test(query) || getSuggestions(query, [entry]).length === 0) missed.push(`${a.iata} ${query}`)
+    })
+    expect(missed).toEqual([])
+  })
+
+  it('matches a curly apostrophe, as phone keyboards type it', () => {
+    expect(getSuggestions('o’hare', WORLD_AIRPORT_SUGGESTIONS).join('\n')).toContain('(ORD)')
+    expect(getSuggestions('xi’an', WORLD_AIRPORT_SUGGESTIONS).join('\n')).toContain('(XIY)')
+    expect(getSuggestions('xi’an', GLOBAL_CITIES)).toContain("Xi'an, China")
+  })
+
+  it('does not count padding towards the minimum length', () => {
+    expect(getSuggestions('   ', US_CITIES)).toEqual([])
+    expect(getSuggestions('a  ', US_CITIES)).toEqual([])
+    expect(getSuggestions('  a', US_CITIES)).toEqual([])
+    expect(getSuggestions('el ', US_CITIES)[0]).toMatch(/^El Paso/)
   })
 
   it('ranks an airport by IATA code, then city, then airport name', () => {

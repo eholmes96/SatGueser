@@ -3533,6 +3533,13 @@ function getEasternDateKey(date = /* @__PURE__ */ new Date()) {
   const get = (type) => parts.find((p) => p.type === type)?.value ?? "";
   return `${get("year")}-${get("month")}-${get("day")}`;
 }
+var MIDNIGHT_GRACE_MS = 15 * 6e4;
+function acceptedDailyDateKeys(now = Date.now()) {
+  return [
+    getEasternDateKey(new Date(now)),
+    getEasternDateKey(new Date(now - MIDNIGHT_GRACE_MS))
+  ];
+}
 function parseDateKey(dateKey) {
   const [y, m, d] = dateKey.split("-").map(Number);
   return { y, m, d };
@@ -3665,7 +3672,6 @@ function buildDailyChallengeCities(allCities2, dateKey) {
 var allCities = Cities_v2_default;
 var SUPABASE_URL = process.env.SUPABASE_URL ?? process.env.VITE_SUPABASE_URL;
 var SUPABASE_SECRET_KEY = process.env.SUPABASE_SECRET_KEY;
-var MIDNIGHT_GRACE_MS = 15 * 6e4;
 async function handler(req, res) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
@@ -3677,12 +3683,7 @@ async function handler(req, res) {
   const body = req.body;
   const dateKey = body?.dateKey;
   const rounds = body?.rounds;
-  const now = Date.now();
-  const acceptedDateKeys = [
-    getEasternDateKey(new Date(now)),
-    getEasternDateKey(new Date(now - MIDNIGHT_GRACE_MS))
-  ];
-  if (!dateKey || !acceptedDateKeys.includes(dateKey)) {
+  if (!dateKey || !acceptedDailyDateKeys().includes(dateKey)) {
     return res.status(400).json({ error: "Submission must be for the current daily date" });
   }
   if (!Array.isArray(rounds)) {
@@ -3721,12 +3722,27 @@ async function handler(req, res) {
     return { difficulty: city.difficulty, elapsedSeconds: elapsed, wrongGuesses, score };
   });
   const totalScore = verifiedRounds.reduce((sum, r) => sum + r.score, 0);
-  const { data, error } = await admin.rpc("submit_daily_run", {
+  const rawPrior = body?.priorStreak;
+  const priorStreak = typeof rawPrior === "number" && Number.isInteger(rawPrior) && rawPrior > 0 ? Math.min(rawPrior, daysBetween(DAILY_CHALLENGE_EPOCH_DATE_KEY, dateKey)) : 0;
+  const run = {
     p_user_id: userId,
     p_date_key: dateKey,
     p_total_score: totalScore,
     p_rounds: verifiedRounds
-  });
+  };
+  let { data, error } = await admin.rpc(
+    "submit_daily_run",
+    priorStreak > 0 ? { ...run, p_prior_streak: priorStreak } : run
+  );
+  if (priorStreak > 0 && error?.code === "PGRST202") {
+    console.error("submit-daily: submit_daily_run does not accept p_prior_streak", error);
+    const { data: profile, error: profileError } = await admin.from("profiles").select("last_daily_date_key").eq("id", userId).maybeSingle();
+    if (profileError || !profile?.last_daily_date_key) {
+      return res.status(503).json({ error: "migration_pending" });
+    }
+    ;
+    ({ data, error } = await admin.rpc("submit_daily_run", run));
+  }
   if (error) {
     console.error("submit-daily: submit_daily_run failed", error);
     return res.status(500).json({ error: "Failed to record submission" });

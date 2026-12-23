@@ -21,6 +21,22 @@ export function getEasternDateKey(date: Date = new Date()): string {
   return `${get('year')}-${get('month')}-${get('day')}`
 }
 
+// A run that starts just before midnight Eastern is stamped with the day it
+// started, and may only finish after the rollover. For this long after midnight
+// the previous day's key is still accepted, so such a run isn't silently
+// dropped. Kept short: it's not meant to enable back-filling.
+export const MIDNIGHT_GRACE_MS = 15 * 60_000
+
+// The date keys a Daily can be submitted for at `now`: today and, during the
+// grace period, the day that just ended (otherwise the same key twice). Shared
+// so the client doesn't send what /api/submit-daily would refuse.
+export function acceptedDailyDateKeys(now: number = Date.now()): string[] {
+  return [
+    getEasternDateKey(new Date(now)),
+    getEasternDateKey(new Date(now - MIDNIGHT_GRACE_MS)),
+  ]
+}
+
 function parseDateKey(dateKey: string): { y: number; m: number; d: number } {
   const [y, m, d] = dateKey.split('-').map(Number)
   return { y, m, d }

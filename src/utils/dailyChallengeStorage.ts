@@ -18,12 +18,24 @@ export interface DailyChallengeRecord {
   dateKey: string
   totalScore: number
   rounds: DailyRoundResult[]
+  // The server has this run.
+  synced?: boolean
 }
 
 export interface DailyChallengeStorage {
   version: 1
   lastCompleted?: DailyChallengeRecord
   streak: number
+  // Who owns what: a run or streak day that has been credited to an account is
+  // that account's. Anything played signed out and not yet credited goes to the
+  // next account that signs in. Anything a signed-in player finishes is that
+  // player's, even if the upload fails.
+  //
+  // The user id the latest run belongs to. Unset means it is a guest's.
+  account?: string
+  // How many consecutive Dailies ending at lastCompleted no account has been
+  // credited with. Missing (saved by an older version) means all of them.
+  unclaimed?: number
 }
 
 const EMPTY_STORAGE: DailyChallengeStorage = { version: 1, streak: 0 }
@@ -46,6 +58,17 @@ function isValidStorage(p: unknown): p is DailyChallengeStorage {
   return s.lastCompleted === undefined || isValidRecord(s.lastCompleted)
 }
 
+// The sync fields are bookkeeping: a junk value is dropped on its own rather
+// than costing the player their record and streak.
+function dropJunkSyncFields(storage: DailyChallengeStorage): DailyChallengeStorage {
+  if (storage.account !== undefined && typeof storage.account !== 'string') delete storage.account
+  const { unclaimed } = storage
+  if (unclaimed !== undefined && !(Number.isInteger(unclaimed) && unclaimed >= 0)) delete storage.unclaimed
+  const last = storage.lastCompleted
+  if (last?.synced !== undefined && typeof last.synced !== 'boolean') delete last.synced
+  return storage
+}
+
 // Reads and validates whatever's in localStorage. Anything missing, corrupt,
 // from a future/incompatible schema version, or the wrong shape falls back to
 // an empty record rather than throwing — this is best-effort client state,
@@ -55,7 +78,7 @@ export function getDailyChallengeStorage(): DailyChallengeStorage {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (!raw) return EMPTY_STORAGE
     const parsed = JSON.parse(raw)
-    return isValidStorage(parsed) ? parsed : EMPTY_STORAGE
+    return isValidStorage(parsed) ? dropJunkSyncFields(parsed) : EMPTY_STORAGE
   } catch {
     return EMPTY_STORAGE
   }
@@ -74,14 +97,52 @@ function setDailyChallengeStorage(storage: DailyChallengeStorage): boolean {
   }
 }
 
-// Saves the server's authoritative streak over the optimistic local one, so a
-// reload doesn't show a stale number. Write-guarded like the rest; ignores
-// anything that isn't a non-negative integer.
-export function saveStreak(streak: number): void {
-  if (!Number.isInteger(streak) || streak < 0) return
+// Records a successful sync of dateKey's run, in one write. If the stored
+// record is for an earlier day (saving this run failed), the account and streak
+// are still right but that record isn't what the server received; a later
+// record is left alone altogether.
+export function markDailySynced(dateKey: string, userId: string, streak: number): void {
   const storage = getDailyChallengeStorage()
-  if (storage.streak === streak) return
-  setDailyChallengeStorage({ ...storage, streak })
+  const last = storage.lastCompleted
+  // 'YYYY-MM-DD' keys compare correctly as strings.
+  if (last && last.dateKey > dateKey) return
+  setDailyChallengeStorage({
+    ...storage,
+    account: userId,
+    unclaimed: 0,
+    streak: Number.isInteger(streak) && streak >= 1 ? streak : storage.streak,
+    ...(last?.dateKey === dateKey && { lastCompleted: { ...last, synced: true } }),
+  })
+}
+
+// Settles who the run just finished belongs to, given who is signed in (null for
+// nobody). Pure.
+export function assignRun(storage: DailyChallengeStorage, userId: string | null): DailyChallengeStorage {
+  // A run the server already has was credited then, and stays with that account
+  // (another tab can reach game over on a day that is already recorded).
+  if (!storage.lastCompleted || storage.lastCompleted.synced) return storage
+  const { account, ...guest } = storage
+  if (userId === null) {
+    // The days before this one stay with their account. The number on screen
+    // keeps counting; only this day is a guest's.
+    return account === undefined ? storage : { ...guest, unclaimed: 1 }
+  }
+  if (account === userId) return storage
+  // The stored streak was another account's, so this player's starts over.
+  if (account !== undefined) return { ...guest, account: userId, unclaimed: 1, streak: 1 }
+  // A guest's earlier days are now this player's to carry over, even if this
+  // upload fails.
+  return { ...storage, account: userId }
+}
+
+// assignRun for the run in `run`, saved if that run is the stored one. If saving
+// it failed, what's stored is an earlier day's and is left alone.
+export function assignStoredRun(run: DailyChallengeStorage, userId: string | null): DailyChallengeStorage {
+  const stored = getDailyChallengeStorage()
+  const saved = run.lastCompleted !== undefined && stored.lastCompleted?.dateKey === run.lastCompleted.dateKey
+  const assigned = assignRun(saved ? stored : run, userId)
+  if (saved && assigned !== stored) setDailyChallengeStorage(assigned)
+  return assigned
 }
 
 // Wipes today's completion (and the streak) so the Daily Challenge can be
@@ -119,6 +180,9 @@ export function recordCompletion(
     version: 1,
     lastCompleted: { dateKey: todayKey, ...result },
     streak: nextStreak,
+    unclaimed: wasConsecutive ? (storage.unclaimed ?? storage.streak) + 1 : 1,
+    // A streak that restarts holds nothing from the old account's history.
+    ...(wasConsecutive && storage.account !== undefined && { account: storage.account }),
   }
   setDailyChallengeStorage(updated)
   return updated

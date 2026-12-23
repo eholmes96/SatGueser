@@ -12,10 +12,17 @@ import {
   getDailyChallengeStorage,
   getTodayStatus,
   recordCompletion,
-  saveStreak,
   type DailyChallengeRecord,
 } from '../utils/dailyChallengeStorage'
-import { submitDailyRun } from '../lib/submitDaily'
+import {
+  clearDailyProgress,
+  loadDailyProgress,
+  restoreDailyRun,
+  resumeRoundOf,
+  saveDailyProgress,
+  snapshotDailyProgress,
+} from '../utils/dailyProgress'
+import { syncDaily, watchDailySync } from '../lib/submitDaily'
 import { submitGameResult } from '../lib/submitGameResult'
 import { fetchServerHighScore } from '../lib/fetchHighScore'
 import { recordHighScore, highScoreKey } from '../utils/highScores'
@@ -38,6 +45,12 @@ export interface GameState {
   // one (each costs WRONG_GUESS_PENALTY_SECONDS on the score clock).
   roundWrongGuesses: number[]
   wrongGuesses: number
+  // The names guessed wrong this round, in order (wrongGuesses is its length).
+  wrongGuessNames: string[]
+  // Seconds already on the clock when this round started: 0, or the saved time
+  // of a resumed Daily round. Constant within a round, so the memoized map
+  // doesn't re-render for it.
+  roundStartElapsed: number
   totalScore: number
   // True time into the round — what the zoom runs on. The score clock is this
   // plus wrongGuesses * WRONG_GUESS_PENALTY_SECONDS.
@@ -145,6 +158,8 @@ const INITIAL_STATE: GameState = {
   roundElapsedTimes: [],
   roundWrongGuesses: [],
   wrongGuesses: 0,
+  wrongGuessNames: [],
+  roundStartElapsed: 0,
   totalScore: 0,
   elapsedSeconds: 0,
   dailyDateKey: null,
@@ -154,14 +169,20 @@ export interface DailyStatus {
   completed: boolean
   record?: DailyChallengeRecord
   streak: number
+  // The round a Daily left partway would resume at; null with none to resume.
+  resumeRound: number | null
 }
 
 // Re-reads today's Daily status from localStorage for the *current* Eastern
 // date. getTodayStatus compares the saved record's dateKey to the key passed
 // in, so "completed" only ever means completed today.
 function readDailyStatus(): DailyStatus {
-  const { completed, record } = getTodayStatus(getEasternDateKey())
-  return { completed, record, streak: getDailyChallengeStorage().streak }
+  const todayKey = getEasternDateKey()
+  const { completed, record } = getTodayStatus(todayKey)
+  const progress = completed
+    ? null
+    : loadDailyProgress(todayKey, buildDailyChallengeCities(allCities, todayKey).map(c => c.name))
+  return { completed, record, streak: getDailyChallengeStorage().streak, resumeRound: resumeRoundOf(progress) }
 }
 
 export function useGameState() {
@@ -173,10 +194,13 @@ export function useGameState() {
   stateRef.current = state
   const timerStartRef = useRef<number | null>(null)
   const intervalRef = useRef<number>(0)
-  // True from the moment a round enters 'playing' until its clock starts (or
-  // the round ends / the player leaves). startTimer is called by MapReveal
-  // after a settle delay, so without this a late or duplicate call could start
-  // the clock during a result/menu screen or inside the next round.
+  // Seconds on the round clock while it isn't running: 0 for a fresh round, the
+  // saved time for a resumed or paused one.
+  const heldElapsedRef = useRef(0)
+  // True while a live round is waiting for its clock to start or resume (false
+  // once it runs, the round ends or the player leaves). startTimer is called by
+  // MapReveal after a settle delay, so without this a late or duplicate call
+  // could start the clock during a result/menu screen or inside the next round.
   const clockArmedRef = useRef(false)
   // Mirrors state.wrongGuesses for the timer interval, which can't see state.
   // Reset at round boundaries (not in startTimer), so a wrong guess made in
@@ -200,7 +224,7 @@ export function useGameState() {
   // goes stale the moment they play on a second device). Kicked off at game
   // start — well before gameOver, and before this game's own row is written —
   // so by the time it's awaited it both has an answer and can't race with
-  // this game's own submitGameResult/submitDailyRun insert. Resolves to null
+  // this game's own submitGameResult/syncDaily insert. Resolves to null
   // for guests, an unconfigured backend, or a failed fetch, in which case the
   // high-score effect below falls back to the localStorage record.
   const serverHighScorePromiseRef = useRef<Promise<number | null>>(Promise.resolve(null))
@@ -209,6 +233,28 @@ export function useGameState() {
   // visible again, or a Daily start is refused (see readDailyStatus) — so a tab
   // left open overnight, or a Daily finished in another tab, doesn't go stale.
   const [dailyStatus, setDailyStatus] = useState<DailyStatus>(readDailyStatus)
+
+  // The true time into the live round, whether or not the clock is running.
+  const currentElapsed = useCallback(() => timerStartRef.current !== null
+    ? (Date.now() - timerStartRef.current) / 1000
+    : heldElapsedRef.current, [])
+
+  // Saves a live Daily so it can be resumed. A no-op in any other mode or phase.
+  const saveDaily = useCallback(() => {
+    const s = stateRef.current
+    if (s.mode !== 'daily' || !s.dailyDateKey || (s.phase !== 'playing' && s.phase !== 'roundResult')) return
+    // Recorded at round 5, with the result card still up: leaving it must not
+    // write the progress back.
+    if (getTodayStatus(s.dailyDateKey).completed) return
+    saveDailyProgress(snapshotDailyProgress({
+      phase: s.phase,
+      dateKey: s.dailyDateKey,
+      cityNames: s.cities.map(c => c.name),
+      roundElapsedTimes: s.roundElapsedTimes,
+      roundWrongGuesses: s.roundWrongGuesses,
+      wrongGuessNames: s.wrongGuessNames,
+    }, currentElapsed()))
+  }, [currentElapsed])
 
   // Stops the round clock and forgets its start. Called on every transition
   // and wherever a round ends. It also disarms the clock; code that starts a
@@ -219,14 +265,15 @@ export function useGameState() {
     clockArmedRef.current = false
   }, [])
 
-  // Called by MapReveal once the map has settled. Only starts a clock the
-  // current round is waiting for: armed, and the latest state still 'playing'.
+  // Called by MapReveal once the imagery is showing: starts the clock, or
+  // resumes it from the held time. Only starts a clock the current round is
+  // waiting for: armed, and the latest state still 'playing'.
   const startTimer = useCallback(() => {
     if (!clockArmedRef.current || stateRef.current.phase !== 'playing') return
     // Armed once: a duplicate onRoundStart is now a no-op.
     clockArmedRef.current = false
     clearInterval(intervalRef.current)
-    const startedAt = Date.now()
+    const startedAt = Date.now() - heldElapsedRef.current * 1000
     timerStartRef.current = startedAt
 
     intervalRef.current = window.setInterval(() => {
@@ -243,19 +290,35 @@ export function useGameState() {
     }, 200)
   }, [stopClock])
 
-  // Resets state and shows the difficulty selection screen.
-  // Called both on first "Start Game" and on "Play Again".
-  const startGame = useCallback(() => {
+  // Called by MapReveal when the imagery is lost: holds the time until
+  // startTimer resumes it.
+  const pauseTimer = useCallback(() => {
+    if (timerStartRef.current === null || stateRef.current.phase !== 'playing') return
+    const held = Math.min(currentElapsed(), ROUND_DURATION)
     stopClock()
+    heldElapsedRef.current = held
+    clockArmedRef.current = true
+    setState(s => s.phase === 'playing' ? { ...s, elapsedSeconds: held } : s)
+  }, [currentElapsed, stopClock])
+
+  // Resets state and shows the difficulty selection screen.
+  // Called on first "Start Game", on "Play Again" and on leaving a game.
+  const startGame = useCallback(() => {
+    // Saved before the clock stops: afterwards currentElapsed() would read the
+    // held time, not the time played.
+    saveDaily()
+    stopClock()
+    heldElapsedRef.current = 0
     wrongGuessesRef.current = 0
     setDailyStatus(readDailyStatus())
     setState({ ...INITIAL_STATE, phase: 'selectingDifficulty' })
-  }, [stopClock])
+  }, [saveDaily, stopClock])
 
   // Called when the player picks a difficulty tile — begins the actual game.
   const selectDifficulty = useCallback((difficulty: Difficulty, mode: Mode = 'us') => {
     stopClock()
     clockArmedRef.current = true
+    heldElapsedRef.current = 0
     wrongGuessesRef.current = 0
     gameResultSubmittedRef.current = false
     highScoreCheckedRef.current = false
@@ -278,6 +341,7 @@ export function useGameState() {
 
   // Called when the player picks the Daily Challenge option. No difficulty
   // choice — the day's fixed 5-city set is deterministic per Eastern date.
+  // A run left partway resumes where it stopped.
   // Defensively re-checks completion (the UI already gates this via
   // dailyStatus, this is belt-and-suspenders) so it can't be double-started.
   const startDailyChallenge = useCallback(() => {
@@ -291,30 +355,30 @@ export function useGameState() {
     }
 
     stopClock()
-    clockArmedRef.current = true
-    wrongGuessesRef.current = 0
     highScoreCheckedRef.current = false
     setIsNewHighScore(false)
     serverHighScorePromiseRef.current = fetchServerHighScore('daily', null)
     const cities = buildDailyChallengeCities(allCities, todayKey)
+    const run = restoreDailyRun(loadDailyProgress(todayKey, cities.map(c => c.name)), cities)
+    clockArmedRef.current = run.phase === 'playing'
+    heldElapsedRef.current = run.elapsedSeconds
+    wrongGuessesRef.current = run.wrongGuesses
     setState({
       ...INITIAL_STATE,
-      phase: 'playing',
+      ...run,
       difficulty: null,
       mode: 'daily',
-      round: 1,
       cities,
       dailyDateKey: todayKey,
     })
   }, [stopClock])
 
   const submitGuess = useCallback((cityName: string): boolean => {
-    // Before the clock starts (MapReveal's settle delay / first map load) the
-    // round is at 0s — otherwise one quick wrong guess would count as a full
-    // 30s plus penalty and end the round on the spot.
-    const elapsed = timerStartRef.current !== null
-      ? (Date.now() - timerStartRef.current) / 1000
-      : 0
+    // While the clock isn't running (MapReveal still loading, or paused) the
+    // round is at the held time: 0s on a fresh round, and on a resumed one the
+    // time already played, or a guess made before the imagery shows would be
+    // free of it.
+    const elapsed = currentElapsed()
 
     // Decide the return value before setState: true only for a correct guess on
     // a live round that still scores > 0 (a correct guess after the score clock
@@ -337,14 +401,15 @@ export function useGameState() {
       const clampedElapsed = Math.min(elapsed, ROUND_DURATION)
 
       if (!isCorrectGuess(cityName, active)) {
-        const wrongGuesses = s.wrongGuesses + 1
+        const wrongGuessNames = [...s.wrongGuessNames, cityName]
+        const wrongGuesses = wrongGuessNames.length
         wrongGuessesRef.current = wrongGuesses
         // Penalties alone can run the score clock out before the zoom ends.
         if (elapsed + wrongGuesses * WRONG_GUESS_PENALTY_SECONDS >= ROUND_DURATION) {
           stopClock()
-          return timedOut({ ...s, wrongGuesses }, clampedElapsed)
+          return timedOut({ ...s, wrongGuesses, wrongGuessNames }, clampedElapsed)
         }
-        return { ...s, wrongGuesses }
+        return { ...s, wrongGuesses, wrongGuessNames }
       }
 
       // The round is over: stop the clock and disarm it, so a settle timeout
@@ -370,7 +435,7 @@ export function useGameState() {
       }
     })
     return wasCorrect
-  }, [stopClock])
+  }, [currentElapsed, stopClock])
 
   const nextRound = useCallback(() => {
     setState(s => {
@@ -380,6 +445,7 @@ export function useGameState() {
       // while a round is live can't wipe its wrong guesses or stop its clock.
       wrongGuessesRef.current = 0
       stopClock()
+      heldElapsedRef.current = 0
       if (s.round >= ROUNDS_PER_GAME) {
         return { ...s, phase: 'gameOver' }
       }
@@ -391,12 +457,36 @@ export function useGameState() {
         round: s.round + 1,
         activeCityIndex: s.activeCityIndex + 1,
         elapsedSeconds: 0,
+        roundStartElapsed: 0,
         wrongGuesses: 0,
+        wrongGuessNames: [],
       }
     })
   }, [stopClock])
 
-  useEffect(() => () => { clearInterval(intervalRef.current) }, [])
+  // Keeps the saved Daily close behind the game, for exits that run no code (a
+  // crashed or killed tab).
+  const wholeSecond = Math.floor(state.elapsedSeconds)
+  useEffect(() => { saveDaily() }, [saveDaily, state.phase, state.round, state.wrongGuesses, wholeSecond])
+
+  // A page being left (reload, closed tab, another site) is treated like the ×
+  // button. On a real unload only the save matters; if the back/forward cache
+  // brings the page back, the player gets Resume rather than a round that timed
+  // out while they were away.
+  useEffect(() => {
+    const onPageHide = () => {
+      const { mode, phase } = stateRef.current
+      if (mode === 'daily' && (phase === 'playing' || phase === 'roundResult')) startGame()
+    }
+    window.addEventListener('pagehide', onPageHide)
+    return () => window.removeEventListener('pagehide', onPageHide)
+  }, [startGame])
+
+  // Browser Back to /blog unmounts the game without a pagehide.
+  useEffect(() => () => {
+    saveDaily()
+    clearInterval(intervalRef.current)
+  }, [saveDaily])
 
   // Coming back to the tab (possibly the next day, or after a Daily finished
   // elsewhere) refreshes the Daily status. Only on the menu screens: mid-game
@@ -412,33 +502,45 @@ export function useGameState() {
     return () => document.removeEventListener('visibilitychange', onVisible)
   }, [])
 
-  // Persists a completed daily run exactly once, on the transition into
-  // 'gameOver' for a mode==='daily' game. Kept as its own effect (rather
-  // than folded into a setState updater, unlike the interval handling above)
-  // so the localStorage write stays a clean side effect separate from state
-  // transitions. recordCompletion is itself idempotent per day, so this is
-  // safe even if the effect fires more than once for the same completion.
+  // Shows a streak that syncDaily has settled on: the server's, or this player's
+  // own when the stored one turned out to be another account's.
+  const showStreak = useCallback((streak: number) => {
+    setDailyStatus(prev => ({ ...prev, streak }))
+  }, [])
+
+  // A Daily is over when its last round is, not when Summary is pressed: closing
+  // the tab on that last answer must not lose the day and the streak.
+  const dailyFinished = state.mode === 'daily' &&
+    (state.phase === 'gameOver' || (state.phase === 'roundResult' && state.round === ROUNDS_PER_GAME))
+
+  // Persists a completed daily run. Kept as its own effect (rather than folded
+  // into a setState updater, unlike the interval handling above) so the
+  // localStorage write stays a clean side effect separate from state
+  // transitions. The phase is deliberately not a dependency: Summary changes
+  // nothing else, and running again there would send a failed upload a second
+  // time at once, ahead of its retry delay.
   useEffect(() => {
-    if (state.phase !== 'gameOver' || state.mode !== 'daily' || !state.dailyDateKey) return
+    if (!dailyFinished || !state.dailyDateKey) return
     const rounds = buildRoundResults(state.cities, state.roundScores, state.roundElapsedTimes, state.roundWrongGuesses)
     // recordCompletion swallows localStorage write failures and still returns
     // the updated record, so the status below and the server submission both
     // happen even when the local save doesn't stick.
     const updated = recordCompletion(state.dailyDateKey, { totalScore: state.totalScore, rounds })
-    setDailyStatus({ completed: true, record: updated.lastCompleted, streak: updated.streak })
+    clearDailyProgress(state.dailyDateKey)
+    setDailyStatus({ completed: true, record: updated.lastCompleted, streak: updated.streak, resumeRound: null })
 
-    // Sync to the server for signed-in players. Non-blocking: guests and
-    // network failures fall back to the localStorage streak set above. When the
-    // server responds, its authoritative streak (which the streak leaderboard
-    // reads) overrides the optimistic local one, and is saved so a reload
-    // shows it too. A real response always has a streak >= 1.
-    submitDailyRun(state.dailyDateKey, rounds).then(result => {
-      if (result && result.currentStreak > 0) {
-        saveStreak(result.currentStreak)
-        setDailyStatus(prev => ({ ...prev, streak: result.currentStreak }))
-      }
-    })
-  }, [state.phase, state.mode, state.dailyDateKey, state.cities, state.roundScores, state.roundElapsedTimes, state.roundWrongGuesses, state.totalScore])
+    // Settle whose run this is and send it for signed-in players. Non-blocking:
+    // guests and network failures fall back to the localStorage streak set
+    // above. When the server responds, its authoritative streak (which the
+    // streak leaderboard reads) overrides the optimistic local one; syncDaily
+    // saves it so a reload shows it too. `updated` is passed in because the save
+    // itself may have failed.
+    syncDaily(updated, { justPlayed: true, onStreak: showStreak })
+  }, [dailyFinished, state.dailyDateKey, state.cities, state.roundScores, state.roundElapsedTimes, state.roundWrongGuesses, state.totalScore, showStreak])
+
+  // Sends a stored Daily the account doesn't have yet (finished offline, or
+  // before signing in) whenever it might get through.
+  useEffect(() => watchDailySync(showStreak), [showStreak])
 
   // Records a finished US/Global/Islands/Airports game to the player's
   // personal history exactly once, on the transition into 'gameOver'. These
@@ -456,8 +558,10 @@ export function useGameState() {
     submitGameResult(state.mode, state.difficulty, state.totalScore, rounds)
   }, [state.phase, state.mode, state.difficulty, state.cities, state.roundScores, state.roundElapsedTimes, state.roundWrongGuesses, state.totalScore])
 
-  // Flags a new personal best on gameOver, once per game — across all five
-  // modes, keyed per mode+difficulty (Daily is its own single key). Guarded
+  // Flags a new personal best on gameOver (a Daily: when its last round ends,
+  // so leaving there still records it; the banner is on the game-over screen),
+  // once per game — across all five modes, keyed per mode+difficulty (Daily is
+  // its own single key). Guarded
   // like the submit effects above so this runs exactly once per game.
   //
   // For signed-in players the server (see serverHighScorePromiseRef) is the
@@ -466,7 +570,7 @@ export function useGameState() {
   // instant-read cache for the guest/offline/logged-out case, but its own
   // "did I beat it" verdict is only used when there's no server answer.
   useEffect(() => {
-    if (state.phase !== 'gameOver' || !state.mode) return
+    if ((state.phase !== 'gameOver' && !dailyFinished) || !state.mode) return
     if (highScoreCheckedRef.current) return
     highScoreCheckedRef.current = true
 
@@ -476,7 +580,7 @@ export function useGameState() {
       const localIsNew = recordHighScore(key, totalScore)
       setIsNewHighScore(serverBest === null ? localIsNew : totalScore > serverBest)
     })
-  }, [state.phase, state.mode, state.difficulty, state.totalScore])
+  }, [dailyFinished, state.phase, state.mode, state.difficulty, state.totalScore])
 
-  return { state, startGame, startTimer, selectDifficulty, startDailyChallenge, submitGuess, nextRound, dailyStatus, isNewHighScore }
+  return { state, startGame, startTimer, pauseTimer, selectDifficulty, startDailyChallenge, submitGuess, nextRound, dailyStatus, isNewHighScore }
 }

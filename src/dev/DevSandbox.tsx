@@ -6,6 +6,7 @@ import { islands, ISLAND_CATEGORIES, type Island } from '../utils/islands'
 import { airports, type Airport } from '../utils/airports'
 import { easeOutQuad } from '../utils/easing'
 import { resetDailyChallengeStorage } from '../utils/dailyChallengeStorage'
+import { clearDailyProgress } from '../utils/dailyProgress'
 import { DIFFICULTY_CONFIG } from '../utils/difficultyConfig'
 import { ROUND_DURATION } from '../utils/scoring'
 
@@ -93,10 +94,11 @@ function CityPicker({ mode, onModeChange, onSelect }: {
 
   // Lets a tester replay the Daily Challenge without waiting for the real
   // midnight-ET rollover — clears the localStorage record entirely (today's
-  // completion AND the streak). Only reachable from this dev-only screen.
+  // completion, the streak AND any part-played run). Only reachable from this dev-only screen.
   const [dailyReset, setDailyReset] = useState(false)
   const handleResetDaily = useCallback(() => {
     resetDailyChallengeStorage()
+    clearDailyProgress()
     setDailyReset(true)
     setTimeout(() => setDailyReset(false), 1500)
   }, [])

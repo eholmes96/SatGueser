@@ -47,6 +47,36 @@ body {
   overflow: hidden;
 }
 
+/* The account button (AuthBubble): bottom-right, except during a game on a
+   phone, where down there it would cover the Hint button. It moves to the
+   top-right, matching the size of the × button opposite, and its menu opens
+   downward. Only what moves lives here; the rest is inline in the component. */
+.account-button {
+  bottom: 1rem;
+  right: 1rem;
+  width: 3rem;
+  height: 3rem;
+}
+
+.account-menu {
+  bottom: 4.25rem;
+  right: 1rem;
+}
+
+@media (max-width: 599.98px) {
+  .account-button.in-game {
+    top: 1rem;
+    bottom: auto;
+    width: 36px;
+    height: 36px;
+  }
+
+  .account-menu.in-game {
+    top: calc(1rem + 36px + 0.25rem);
+    bottom: auto;
+  }
+}
+
 @keyframes shake {
   0%, 100% { transform: translateX(0); }
   15%       { transform: translateX(-7px); }

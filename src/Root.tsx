@@ -31,7 +31,7 @@ export function Root() {
       <ErrorBoundary>
         <App onGameActiveChange={setGameActive} />
       </ErrorBoundary>
-      <AuthBubble onNavigate={navigate} hideBlogLink={gameActive} />
+      <AuthBubble onNavigate={navigate} gameActive={gameActive} />
     </>
   )
 }

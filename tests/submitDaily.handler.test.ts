@@ -7,7 +7,11 @@ import { buildDailyChallengeCities } from '../src/utils/dailyChallenge'
 // handler code (auth check, validation, server-side re-scoring, RPC payload).
 const getUser = vi.fn()
 const rpc = vi.fn()
-vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({ auth: { getUser }, rpc }) }))
+// The profile lookup: from('profiles').select(..).eq('id', ..).maybeSingle().
+const maybeSingle = vi.fn()
+const eq = vi.fn(() => ({ maybeSingle }))
+const from = vi.fn(() => ({ select: () => ({ eq }) }))
+vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({ auth: { getUser }, rpc, from }) }))
 
 const TODAY = '2026-11-17'
 const MULT = { easy: 1, medium: 2, hard: 3, extreme: 4 } as const
@@ -32,6 +36,9 @@ afterAll(() => {
 beforeEach(() => {
   getUser.mockReset().mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null })
   rpc.mockReset().mockResolvedValue({ data: [{ current_streak: 3, best_streak: 5 }], error: null })
+  maybeSingle.mockReset()
+  from.mockClear()
+  eq.mockClear()
 })
 
 async function call(body: unknown, { method = 'POST', token = 'jwt' }: { method?: string; token?: string | null } = {}) {
@@ -152,6 +159,64 @@ describe('submit-daily handler', () => {
       vi.setSystemTime(new Date(`${TODAY}T05:20:00Z`)) // 00:20 EST
       expect((await call(yesterdayRun)).status).toBe(400)
       expect(rpc).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('carried-over guest streak', () => {
+    const run = (priorStreak?: unknown) => ({ dateKey: TODAY, rounds: five(), priorStreak })
+    // 2026-07-06 (the first Daily) to 2026-11-17.
+    const DAYS_BEFORE_TODAY = 134
+    const missing = { data: null, error: { code: 'PGRST202', message: 'no function' } }
+    const ok = { data: [{ current_streak: 1, best_streak: 1 }], error: null }
+
+    it('passes it to the database', async () => {
+      expect((await call(run(11))).status).toBe(200)
+      expect(rpc.mock.calls[0][1].p_prior_streak).toBe(11)
+    })
+
+    it('caps it at the number of days that have existed', async () => {
+      await call(run(100_000))
+      expect(rpc.mock.calls[0][1].p_prior_streak).toBe(DAYS_BEFORE_TODAY)
+    })
+
+    it.each([undefined, null, 0, -4, 2.5, '11', true, {}])('leaves the parameter out for %j', async junk => {
+      expect((await call(run(junk))).status).toBe(200)
+      expect(rpc.mock.calls[0][1]).not.toHaveProperty('p_prior_streak')
+    })
+
+    it('records without it when the migration is missing and the account has played before', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      rpc.mockResolvedValueOnce(missing).mockResolvedValueOnce(ok)
+      maybeSingle.mockResolvedValue({ data: { last_daily_date_key: '2026-11-16' }, error: null })
+      const { status, json } = await call(run(11))
+      expect(status).toBe(200)
+      expect(json.currentStreak).toBe(1)
+      expect(from).toHaveBeenCalledWith('profiles')
+      expect(eq).toHaveBeenCalledWith('id', 'user-1')
+      expect(rpc).toHaveBeenCalledTimes(2)
+      expect(rpc.mock.calls[1][1]).not.toHaveProperty('p_prior_streak')
+    })
+
+    it.each([
+      ['has never recorded a Daily', { data: { last_daily_date_key: null }, error: null }],
+      ['has no profile row', { data: null, error: null }],
+      ['cannot be looked up', { data: null, error: { message: 'boom' } }],
+    ])('writes nothing when the migration is missing and the account %s', async (_label, profile) => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      rpc.mockResolvedValue(missing)
+      maybeSingle.mockResolvedValue(profile)
+      const { status, json } = await call(run(11))
+      expect(status).toBe(503)
+      expect(json).toEqual({ error: 'migration_pending' })
+      expect(rpc).toHaveBeenCalledTimes(1)
+    })
+
+    it('answers 500 for any other error', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      rpc.mockResolvedValue({ data: null, error: { code: '23505', message: 'duplicate key' } })
+      expect((await call(run(11))).status).toBe(500)
+      expect(rpc).toHaveBeenCalledTimes(1)
+      expect(from).not.toHaveBeenCalled()
     })
   })
 

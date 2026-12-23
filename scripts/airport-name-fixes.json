@@ -43,6 +43,7 @@
   "ECP": {"label": "Panama City Northwest Florida Beaches", "towns": ["Panama City Beach", "Panama City"]},
   "EFL": {"label": "Kefalonia Anna Pollatou", "towns": ["Kefalonia", "Kefallinia"]},
   "ELD": {"label": "El Dorado South Arkansas Regional", "towns": ["El Dorado"]},
+  "ELU": {"label": "El Oued Guemar", "towns": ["El Oued", "Guemar"]},
   "ENU": {"label": "Enugu Akanu Ibiam", "towns": ["Enugu"]},
   "ESM": {"label": "Esmeraldas Carlos Concha Torres", "towns": ["Esmeraldas", "Tachina"]},
   "EUN": {"label": "Laayoune Hassan I", "towns": ["Laayoune", "El Aaiún"]},
