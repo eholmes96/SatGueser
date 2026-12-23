@@ -50,6 +50,7 @@ Five modes: Daily Challenge, US Cities, Global Cities, Islands, Airports.
 - Retry before the first `load` needs `setStyle(url, { diff: false })`: with diffing, the same URL requests nothing.
 - The hint thread is hidden while `MapReveal` shows a card or the loading notice (`onCoverChange`), or it would block Retry.
 - The thread's height cap uses `--visible-height` (`hooks/useVisibleHeight.ts`), because iOS doesn't shrink `dvh` when the keyboard opens. Known limit: with a keyboard that only shrinks the visual viewport, the timer can be off screen above.
+- Mapbox's terms require its logo and the "i" attribution to stay visible. They sit side by side in the strip under the guess box: `.mapboxgl-ctrl-bottom-left` in `index.css`, and the bottom bar's padding in `App.tsx`. Keep other UI out of that strip.
 
 ### Serverless API
 `/api/submit-daily` is pre-bundled from `functions-src/` by `scripts/build-api.mjs` so it can reuse app scoring code without Vercel's per-file build choking on shared imports. It authenticates the player, re-derives the daily score server-side, and writes it with the service-role key. It accepts yesterday's date for 15 minutes after midnight Eastern (a run that straddles midnight), and answers 409 `stale_client` if the client's round `cityName`s don't match the day's draw. Cheap payload checks run before the Supabase Auth call. The `submit_daily_run` RPC ignores a date no later than the one the streak already counts, so a late submission can't reset it.
