@@ -18,7 +18,9 @@ const STYLE = {
   sources: { satellite: { type: 'raster', url: 'mapbox://mapbox.satellite', tileSize: 256 } },
   layers: [{ id: 'satellite', type: 'raster', source: 'satellite' }],
 }
-const TILEJSON = { tilejson: '2.2.0', minzoom: 0, maxzoom: 22, tiles: ['https://api.mapbox.com/v4/mapbox.satellite/{z}/{x}/{y}.png'] }
+// The credits that Mapbox's own satellite source asks for.
+const ATTRIBUTION = ['© Mapbox', '© OpenStreetMap', 'Improve this map', '© Maxar'].map(text => `<a href="https://example.com/">${text}</a>`).join(' ')
+const TILEJSON = { tilejson: '2.2.0', attribution: ATTRIBUTION, minzoom: 0, maxzoom: 22, tiles: ['https://api.mapbox.com/v4/mapbox.satellite/{z}/{x}/{y}.png'] }
 
 async function stubMap(page: Page) {
   const net = {
@@ -533,5 +535,39 @@ for (const height of [400, 664]) {
     await expect(input).toBeFocused()
     await tickUntil(page, async () => (await card(page).count()) === 0 && (await newest.isVisible()))
     await expect(newest).toBeInViewport({ ratio: 1 })
+  })
+}
+
+// Mapbox's terms require its logo and the attribution "i" to stay visible.
+for (const [width, height] of [[390, 664], [320, 568], [390, 400], [600, 800], [1024, 700], [1280, 800]]) {
+  test(`${width}x${height}: nothing covers the Mapbox logo or the attribution, closed or open`, async ({ page }) => {
+    await page.setViewportSize({ width, height })
+    const net = await stubMap(page)
+    await open(page, net)
+    // Airports: with the Hint button, the widest guess box.
+    await play(page, 'Airports')
+    await tickUntil(page, () => clockRuns(page))
+
+    // Points of an element that are off screen or have something else on top.
+    // Starts 4px in, past the rounded corners.
+    const covered = (selector: string) => page.locator(selector).evaluate(el => {
+      const { left, right, top, bottom } = el.getBoundingClientRect()
+      const points: string[] = []
+      for (let x = left + 4; x <= right - 4; x += 2) {
+        for (let y = top + 4; y <= bottom - 4; y += 2) {
+          if (!el.contains(document.elementFromPoint(x, y))) points.push(`${Math.round(x)},${Math.round(y)}`)
+        }
+      }
+      return points
+    })
+    const logo = '.mapboxgl-ctrl-logo', attribution = '.mapboxgl-ctrl-attrib'
+    await expect(page.locator(logo)).toBeVisible()
+    expect(await covered(logo)).toEqual([])
+    expect(await covered(attribution)).toEqual([])
+
+    await page.locator('.mapboxgl-ctrl-attrib-button').click()
+    await expect(page.getByRole('link', { name: '© Maxar' })).toBeVisible()
+    expect(await covered(logo)).toEqual([])
+    expect(await covered(attribution)).toEqual([])
   })
 }

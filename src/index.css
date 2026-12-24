@@ -77,6 +77,30 @@ body {
   }
 }
 
+/* Mapbox's logo and attribution "i", which its terms require to stay visible.
+   Side by side (Mapbox stacks them), so both fit in the strip that App leaves
+   under the guess box, even with the attribution opened. #root outranks
+   mapbox-gl.css. */
+#root .mapboxgl-ctrl-bottom-left {
+  display: flex;
+  /* The attribution comes first in the DOM; this puts the logo in the corner. */
+  flex-direction: row-reverse;
+  justify-content: flex-end;
+  align-items: flex-end;
+}
+
+#root .mapboxgl-ctrl-bottom-left .mapboxgl-ctrl-attrib.mapboxgl-compact {
+  margin: 0 8px 4px;
+}
+
+@media (max-width: 599.98px) {
+  /* Opened, it takes two lines here, which only fit at this size. */
+  #root .mapboxgl-ctrl-bottom-left .mapboxgl-ctrl-attrib {
+    font-size: 10px;
+    line-height: 12px;
+  }
+}
+
 @keyframes shake {
   0%, 100% { transform: translateX(0); }
   15%       { transform: translateX(-7px); }

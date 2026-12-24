@@ -78,6 +78,9 @@ The `/api/submit-daily` function is pre-bundled from `functions-src/` into a sel
 
 No formal releases/tags yet — this is a running log of notable changes, most recent first.
 
+**2026-12-23 — Mapbox's "i" button no longer hides behind the guess box**
+- On phones the guess box covered most of the "i" button that shows the map credits, which Mapbox's terms require to stay visible. It now sits beside the Mapbox logo, in a strip under the guess box, and its text opens there too. The guess box is 8 to 9 pixels higher to make room. The same layout is used on every screen size.
+
 **2026-12-23 — Phone fixes, resuming a Daily, and streaks that follow you**
 
 > **Before merging to production:** run `supabase/migrations/20261223000000_carry_over_guest_streak.sql` in Supabase. It includes everything in `20261130000000_daily_streak_out_of_order_guard.sql`, so if that one was never run, skip it. **Never run the older file after the new one:** submissions would start failing. If that happens, run the new file again.

@@ -579,12 +579,13 @@ function App({ onGameActiveChange }: { onGameActiveChange?: (active: boolean) =>
       <div style={{ flex: 1, minHeight: 0, overflow: 'hidden', pointerEvents: 'none' }} />
 
       {/* Bottom bar row — guess input (playing only), same fixed-size flex
-          treatment as the top bar row above. */}
+          treatment as the top bar row above. The padding is the strip that
+          Mapbox's logo and attribution sit in (see index.css). */}
       <div style={{
         flex: '0 0 auto',
         display: 'flex',
         justifyContent: 'center',
-        paddingBottom: state.phase === 'playing' ? '1.5rem' : 0,
+        paddingBottom: state.phase === 'playing' ? '2rem' : 0,
         pointerEvents: 'none',
       }}>
         {state.phase === 'playing' && (
