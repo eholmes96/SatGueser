@@ -9,7 +9,7 @@ import { START, timerWidth } from './harness'
 // gives them a moment between steps of game time.
 
 // 'hold' leaves a request unanswered until release().
-type TileNet = 'ok' | 'hold' | 'offline' | 503
+type TileNet = 'ok' | 'hold' | 'offline' | 403 | 503
 
 const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
 const CORS = { 'access-control-allow-origin': '*' }
@@ -25,6 +25,11 @@ const TILEJSON = { tilejson: '2.2.0', attribution: ATTRIBUTION, minzoom: 0, maxz
 async function stubMap(page: Page) {
   const net = {
     tiles: 'ok' as TileNet,
+    // The same for tiles the game downloads ahead of the map; undefined for no
+    // different. (Playwright turns the browser's cache off, so the map asks for
+    // those again.)
+    ahead: undefined as TileNet | undefined,
+    aheadRequested: [] as string[],
     // 'hang' leaves the request unanswered for good, 'hold' until
     // releaseTileJson().
     tileJson: 'ok' as 'ok' | 'offline' | 'hang' | 'hold',
@@ -38,11 +43,18 @@ async function stubMap(page: Page) {
     held: [] as Route[],
     // Fails just the next tile asked for.
     failOne: false,
-    // Never answers just the next tile asked for.
-    hangOne: false,
+    // Never answers just the next tile asked for: that once, or 'always' that
+    // tile, however often.
+    hangOne: false as boolean | 'always',
+    hungForGood: '',
     release() {
       net.tiles = 'ok'
+      net.ahead = undefined
       for (const route of net.held.splice(0)) void serve(route)
+    },
+    releaseOne() {
+      const route = net.held.shift()
+      if (route) void serve(route)
     },
     releaseTileJson() {
       net.tileJson = 'ok'
@@ -65,18 +77,28 @@ async function stubMap(page: Page) {
       return net.tileJson === 'ok' ? json(route, TILEJSON) : route.abort('internetdisconnected')
     }
     if (!url.includes('/v4/')) return route.fulfill({ status: 204, headers: CORS, body: '' })
+    // mapbox-gl asks for images by type; the game's own download doesn't.
+    if (!route.request().headers().accept?.includes('image/webp')) {
+      net.aheadRequested.push(new URL(url).pathname)
+      const how = net.ahead ?? net.tiles
+      if (how === 'hold') { net.held.push(route); return }
+      if (how === 'offline') return route.abort('internetdisconnected')
+      return typeof how === 'number' ? route.fulfill({ status: how, headers: CORS, body: '' }) : serve(route)
+    }
     net.requested.push(new URL(url).pathname)
     if (net.failOne) {
       net.failOne = false
       return route.fulfill({ status: 503, headers: CORS, body: '' })
     }
-    if (net.hangOne) {
+    const { pathname } = new URL(url)
+    if (net.hangOne || net.hungForGood === pathname) {
+      if (net.hangOne === 'always') net.hungForGood = pathname
       net.hangOne = false
       return
     }
     if (net.tiles === 'hold') { net.held.push(route); return }
     if (net.tiles === 'offline') return route.abort('internetdisconnected')
-    if (net.tiles === 503) return route.fulfill({ status: 503, headers: CORS, body: '' })
+    if (typeof net.tiles === 'number') return route.fulfill({ status: net.tiles, headers: CORS, body: '' })
     return serve(route)
   })
   return net
@@ -330,20 +352,92 @@ for (const what of ['TileJSON', 'menu tile'] as const) {
   })
 }
 
-test('one hung tile: the round starts without it after about 3s', async ({ page }) => {
+for (const [width, height] of [[1280, 800], [390, 664]]) {
+  test(`${width}x${height}: one hung tile is asked for again, and the round starts with the whole picture`, async ({ page }) => {
+    await page.setViewportSize({ width, height })
+    const net = await stubMap(page)
+    await open(page, net)
+    net.hangOne = true
+    const mark = net.requested.length
+    await play(page)
+    await tick(page, 1500)
+    expect(net.hangOne, 'a tile was hung').toBe(false)
+    expect(await timerWidth(page)).toBe(100)
+    const hung = net.requested[mark]
+    await tickUntil(page, () => clockRuns(page), 2000)
+    expect(net.requested.filter(p => p === hung)).toHaveLength(2)
+    await expect(picture(page)).toHaveCSS('opacity', '1')
+  })
+}
+
+test('one tile that hangs every time: the round starts without it', async ({ page }) => {
   const net = await stubMap(page)
   await open(page, net)
-  net.hangOne = true
+  net.hangOne = 'always'
   await play(page)
   await tick(page, 2500)
-  expect(net.hangOne, 'a tile was hung').toBe(false)
   expect(await timerWidth(page)).toBe(100)
-  await tickUntil(page, () => clockRuns(page), 1500)
+  await tickUntil(page, () => clockRuns(page), 2500)
   await expect(picture(page)).toHaveCSS('opacity', '1')
   // Nor does it pause the round later.
   await tick(page, 8000)
   await expect(card(page)).toHaveCount(0)
   await expectClockRunning(page)
+})
+
+test("the network coming back mid-round asks again at once for what was never answered", async ({ page }) => {
+  const net = await stubMap(page)
+  await open(page, net)
+  await play(page)
+  await tickUntil(page, () => clockRuns(page))
+  await tick(page, 1000)
+  net.tiles = 'hold'
+  await tickUntil(page, async () => (await picture(page).getAttribute('data-state')) === 'waiting', 15_000)
+  await tick(page, 1000)
+  // New requests are answered, but the old ones never will be.
+  net.tiles = 'ok'
+  net.ahead = 'ok'
+  await tick(page, 1000)
+  await expect(picture(page)).toHaveAttribute('data-state', 'waiting')
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await tickUntil(page, async () => (await picture(page).getAttribute('data-state')) === 'running', 1500)
+  await expectClockRunning(page)
+})
+
+test("an automatic retry that hangs doesn't leave a card without a Retry button", async ({ page }) => {
+  const net = await stubMap(page)
+  await open(page, net)
+  await play(page)
+  await tickUntil(page, () => clockRuns(page))
+  await tick(page, 1000)
+  net.tiles = 403
+  const restricted = page.getByText("Map imagery isn't available on this domain")
+  await tickUntil(page, async () => (await restricted.count()) > 0, 10_000)
+  await expect(retry(page)).toHaveCount(0)
+  net.tileJson = 'hang'
+  await tickUntil(page, async () => (await retry(page).count()) > 0, 17_000)
+  net.tiles = 'ok'
+  net.tileJson = 'ok'
+  await retry(page).click()
+  await tickUntil(page, async () => (await picture(page).getAttribute('data-state')) === 'running')
+})
+
+test("a round doesn't start in a tab that nobody is looking at", async ({ page }) => {
+  const net = await stubMap(page)
+  await open(page, net)
+  net.tiles = 'hold'
+  await play(page)
+  await tick(page, 1000)
+  const hide = (hidden: boolean) => page.evaluate(value => {
+    Object.defineProperty(document, 'hidden', { value, configurable: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }, hidden)
+  await hide(true)
+  net.release()
+  await tick(page, 5000)
+  expect(await timerWidth(page)).toBe(100)
+  await hide(false)
+  await tickUntil(page, () => clockRuns(page), 1000)
 })
 
 test('every request hanging mid-round pauses the clock, which resumes when they arrive', async ({ page }) => {
@@ -500,8 +594,10 @@ test('leaving before the first load finishes: the next game asks for the style a
   await tickUntil(page, () => clockRuns(page), 5000)
   await expect(card(page)).toHaveCount(0)
   await expect(picture(page)).toHaveCSS('opacity', '1')
-  // Once for the new style: the round doesn't reload it again on top.
-  expect(net.tileJsonRequests).toBe(before + 1)
+  // Once for the new style's own source, unless that's cancelled before it's
+  // sent, and once for the one with larger tiles that replaces it: the round
+  // doesn't reload it again on top.
+  expect(net.tileJsonRequests - before).toBeLessThanOrEqual(2)
 })
 
 for (const height of [400, 664]) {
@@ -571,3 +667,190 @@ for (const [width, height] of [[390, 664], [320, 568], [390, 400], [600, 800], [
     expect(await covered(attribution)).toEqual([])
   })
 }
+
+// Tile paths as [zoom, x, y].
+const parse = (path: string) => path.match(/(\d+)\/(\d+)\/(\d+)@2x/)!.slice(1).map(Number)
+
+test('downloads the rest of the zoom and all of the next round ahead of the map', async ({ page }) => {
+  const net = await stubMap(page)
+  await open(page, net)
+  await play(page)
+  await tickUntil(page, () => clockRuns(page))
+  // Two seconds in, the map itself has only needed the first level or two.
+  await tick(page, 2000)
+  await expect.poll(() => new Set(net.aheadRequested.map(p => parse(p)[0])).size).toBe(6)
+  expect(Math.min(...net.requested.map(p => parse(p)[0]).filter(z => z > 4))).toBeGreaterThanOrEqual(14)
+  // Two places' worth at the widest level: tiles that aren't neighbours.
+  await expect.poll(() => {
+    const xs = [...new Set(net.aheadRequested.map(parse).filter(([z]) => z === 10).map(([, x]) => x))].sort((a, b) => a - b)
+    return xs.some((x, i) => i > 0 && x - xs[i - 1] > 5)
+  }).toBe(true)
+  // Each asked for once.
+  expect(new Set(net.aheadRequested).size).toBe(net.aheadRequested.length)
+})
+
+test('failed downloads ahead go unnoticed: the map asks for those tiles itself', async ({ page }) => {
+  const net = await stubMap(page)
+  await open(page, net)
+  net.ahead = 'offline'
+  await play(page)
+  await tickUntil(page, () => clockRuns(page))
+  await tick(page, 6000)
+  await expect(card(page)).toHaveCount(0)
+  await expect(picture(page)).toHaveAttribute('data-state', 'running')
+  // It gave up after a few, rather than hammer a dead connection.
+  expect(net.aheadRequested.length).toBeLessThan(10)
+})
+
+// What the browser reports for its downloads, made up.
+const connection = (page: Page, tilesPerSecond: number) => page.addInitScript(perSecond => {
+  window.PerformanceObserver = class {
+    callback: PerformanceObserverCallback
+    constructor(callback: PerformanceObserverCallback) { this.callback = callback }
+    observe() {
+      const entries = [0, 1, 2, 3].map(() => ({
+        name: 'https://api.mapbox.com/v4/mapbox.satellite/1/0/0@2x.webp', startTime: 0, responseEnd: 4000 / perSecond, transferSize: 50_000,
+      }))
+      this.callback({ getEntries: () => entries } as unknown as PerformanceObserverEntryList, this as unknown as PerformanceObserver)
+    }
+    disconnect() {}
+    takeRecords() { return [] }
+  } as unknown as typeof PerformanceObserver
+}, tilesPerSecond)
+const slowConnection = (page: Page) => connection(page, 4)
+
+// The zoom level of the round's first tiles says how large they're drawn: 15 for
+// normal ones here, one more for sharp, one less for coarse.
+for (const [what, density, speed, level] of [
+  ['a slow connection gets coarse tiles', 1, 4, 14],
+  ['a good one gets normal tiles on a standard screen', 1, 200, 15],
+  ['a good one gets sharp tiles on a high-density screen', 2, 200, 16],
+  ['a middling one gets normal tiles on a high-density screen', 2, 14, 15],
+] as const) {
+  test.describe(what, () => {
+    test.use({ deviceScaleFactor: density })
+    test('from the start of the round', async ({ page }) => {
+      await connection(page, speed)
+      const net = await stubMap(page)
+      await open(page, net)
+      const mark = net.requested.length
+      await play(page)
+      await tickUntil(page, async () => net.requested.length > mark)
+      await tick(page, 300)
+      expect(Math.max(...net.requested.slice(mark).map(p => parse(p)[0]))).toBe(level)
+    })
+  })
+}
+
+test('a slow connection: the clock waits for a head start, with a percentage, then runs', async ({ page }) => {
+  await slowConnection(page)
+  const net = await stubMap(page)
+  await open(page, net)
+  // The opening picture loads, but nothing after it.
+  net.ahead = 'hold'
+  await play(page)
+  await tick(page, 4000)
+  expect(await timerWidth(page)).toBe(100)
+  await expect(loading(page)).toHaveText(/Loading satellite image… \d+%/)
+  await expect(picture(page)).toHaveCSS('opacity', '0')
+  await expect(card(page)).toHaveCount(0)
+
+  net.release()
+  await tickUntil(page, () => clockRuns(page))
+  await expect(loading(page)).toHaveCount(0)
+  await expect(picture(page)).toHaveCSS('opacity', '1')
+})
+
+test('a slow connection never holds a round back for more than 6s once its picture is there', async ({ page }) => {
+  await connection(page, 1)
+  const net = await stubMap(page)
+  await open(page, net)
+  net.ahead = 'hold'
+  await play(page)
+  // One more tile every half a second: far from enough.
+  const trickle = async (ms: number) => {
+    for (let t = 0; t < ms; t += 500) {
+      net.releaseOne()
+      await tick(page, 500)
+    }
+  }
+  await trickle(5500)
+  expect(await timerWidth(page)).toBe(100)
+  await expect(loading(page)).toBeVisible()
+  await trickle(1500)
+  expect(await timerWidth(page)).toBeLessThan(100)
+  await expect(card(page)).toHaveCount(0)
+})
+
+test("downloads ahead that never answer hold the round back for 5s at most", async ({ page }) => {
+  await connection(page, 1)
+  const net = await stubMap(page)
+  await open(page, net)
+  net.ahead = 'hold'
+  await play(page)
+  await tick(page, 4500)
+  expect(await timerWidth(page)).toBe(100)
+  await tickUntil(page, () => clockRuns(page), 1500)
+})
+
+test('falling behind mid-round pauses under the loading notice, not a card, and goes on in coarser tiles', async ({ page }) => {
+  const net = await stubMap(page)
+  await open(page, net)
+  net.ahead = 'offline'
+  await play(page)
+  await tickUntil(page, () => clockRuns(page))
+  await tick(page, 1000)
+
+  const mark = net.requested.length
+  net.tiles = 'hold'
+  const running = async () => (await picture(page).getAttribute('data-state')) === 'running'
+  await tickUntil(page, async () => !(await running()), 10_000)
+  await expect(picture(page)).toHaveAttribute('data-state', 'waiting')
+  const paused = await timerWidth(page)
+  await expectClockStopped(page, 2000)
+  await expect(loading(page)).toBeVisible()
+  await expect(card(page)).toHaveCount(0)
+
+  // The picture was at level 14 by then. Tiles twice as wide come from one level
+  // further out.
+  expect(Math.min(...net.requested.slice(mark).map(p => parse(p)[0]))).toBe(13)
+  net.release()
+  await tickUntil(page, running)
+  await expect(picture(page)).toHaveCSS('opacity', '1')
+  await expectClockRunning(page)
+  expect(await timerWidth(page)).toBeGreaterThan(paused - 8)
+})
+
+// Coarse tiles are as wide as three phones, so there may be just the one.
+test('a small phone, with one coarse tile for a picture, pauses when it goes missing', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 553 })
+  await connection(page, 1.5)
+  const net = await stubMap(page)
+  await open(page, net)
+  net.ahead = 'offline'
+  await play(page)
+  await tickUntil(page, () => clockRuns(page))
+  net.tiles = 'hold'
+  const asked = net.requested.length
+  await tickUntil(page, async () => net.requested.length > asked, 15_000)
+  await tickUntil(page, async () => (await picture(page).getAttribute('data-state')) === 'waiting', 2500)
+  await expect(loading(page)).toHaveCount(0)
+  await expectClockStopped(page, 1000)
+})
+
+test('guessing right while the round waits shows the picture behind the result', async ({ page }) => {
+  await slowConnection(page)
+  const net = await stubMap(page)
+  await open(page, net)
+  net.ahead = 'hold'
+  await play(page)
+  await tick(page, 2000)
+  // With Math.random stubbed, a game draws the first cities on the list.
+  const answer = await page.evaluate(`import('/src/Cities_v2.json?import')
+    .then(m => m.default.find(c => c.mode === 'us' && c.difficulty === 'easy').displayName)`) as string
+  await page.getByPlaceholder(/Type a city/).fill(answer)
+  await page.locator('li').first().dispatchEvent('mousedown')
+  await expect(page.getByText('Correct!')).toBeVisible()
+  await tick(page, 300)
+  await expect(picture(page)).toHaveCSS('opacity', '1')
+})

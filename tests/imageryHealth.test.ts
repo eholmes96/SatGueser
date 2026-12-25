@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { createImageryHealth, isRestrictedStatus, TILE_FAILURE_LIMIT } from '../src/utils/imageryHealth'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createImageryHealth, isRestrictedStatus } from '../src/utils/imageryHealth'
 
 const fail = (h: ReturnType<typeof createImageryHealth>, n: number, status?: number) => {
   for (let i = 0; i < n; i++) h.tileFailed(status)
@@ -35,19 +35,23 @@ describe('usable', () => {
 })
 
 describe('lost', () => {
-  it(`takes ${TILE_FAILURE_LIMIT} failures in a row`, () => {
-    const h = createImageryHealth()
-    fail(h, TILE_FAILURE_LIMIT - 1)
-    expect(h.lost()).toBe(false)
-    fail(h, 1)
-    expect(h.lost()).toBe(true)
-  })
+  // Fewer tiles in view (a phone, or coarse tiles) make each one matter more.
+  for (const [inView, limit] of [[2.1, 1], [4, 2], [13, 3], [30, 4]]) {
+    it(`takes ${limit} failures in a row with about ${inView} tiles in view`, () => {
+      const h = createImageryHealth()
+      h.setTilesInView(inView)
+      fail(h, limit - 1)
+      expect(h.lost()).toBe(false)
+      fail(h, 1)
+      expect(h.lost()).toBe(true)
+    })
+  }
 
   it('starts the run again after any success', () => {
     const h = createImageryHealth()
-    fail(h, TILE_FAILURE_LIMIT - 1)
+    fail(h, 3)
     load(h, 1)
-    fail(h, TILE_FAILURE_LIMIT - 1)
+    fail(h, 3)
     expect(h.lost()).toBe(false)
   })
 })
@@ -55,7 +59,7 @@ describe('lost', () => {
 describe('reset', () => {
   it('zeroes the tile counters', () => {
     const h = createImageryHealth()
-    fail(h, TILE_FAILURE_LIMIT, 403)
+    fail(h, 4, 403)
     h.reset()
     expect(h.usable()).toBe(true)
     expect(h.lost()).toBe(false)
@@ -124,5 +128,48 @@ describe('outstanding', () => {
     expect(h.outstanding()).toBe(1)
     h.sourceReloading()
     expect(h.outstanding()).toBe(0)
+  })
+})
+
+describe('missingMuch', () => {
+  afterEach(() => { vi.useRealTimers() })
+  const request = (h: ReturnType<typeof createImageryHealth>, n: number) => {
+    const tiles = Array.from({ length: n }, () => ({ state: 'loading' }))
+    tiles.forEach(t => h.tileRequested(t))
+    return tiles
+  }
+
+  it('means a quarter of the picture, which on a phone can be one tile', () => {
+    const h = createImageryHealth()
+    h.setTilesInView(12)
+    request(h, 2)
+    expect(h.missingMuch()).toBe(false)
+    request(h, 1)
+    expect(h.missingMuch()).toBe(true)
+
+    const phone = createImageryHealth()
+    phone.setTilesInView(2.1)
+    expect(phone.missingMuch()).toBe(false)
+    request(phone, 1)
+    expect(phone.missingMuch()).toBe(true)
+  })
+
+  it('goes by how long the same tiles have been missing, not by there always being some', () => {
+    vi.useFakeTimers()
+    const h = createImageryHealth()
+    h.setTilesInView(12)
+    // A slow device: five new tiles every half second, each taking a second.
+    let earlier: { state: string }[] = []
+    let last = request(h, 5)
+    for (let i = 0; i < 10; i++) {
+      vi.advanceTimersByTime(500)
+      earlier.forEach(t => { t.state = 'loaded' })
+      earlier = last
+      last = request(h, 5)
+      expect(h.missingMuch()).toBe(true)
+      expect(h.missingMuch(1500)).toBe(false)
+    }
+    vi.advanceTimersByTime(1500)
+    expect(h.missingMuch(1500)).toBe(true)
   })
 })

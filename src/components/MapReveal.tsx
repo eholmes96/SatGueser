@@ -2,7 +2,11 @@ import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 
 import mapboxgl from 'mapbox-gl'
 import { MAPBOX_TOKEN, DEFAULT_START_ZOOM, DEFAULT_END_ZOOM, type City } from '../utils/mapboxUtils'
 import { easeOutQuad } from '../utils/easing'
-import { createImageryHealth, isRestrictedStatus, TILE_FAILURE_LIMIT, type RequestedTile } from '../utils/imageryHealth'
+import { createImageryHealth, isRestrictedStatus, type RequestedTile } from '../utils/imageryHealth'
+import { zoomPathTiles, tilesFrom, tilesToWaitFor, type PathTile } from '../utils/zoomPath'
+import { pickTileSize, THIS_ROUND, NEXT_ROUND, SHARP_TILES, NORMAL_TILES, COARSE_TILES, type Patience } from '../utils/tileSize'
+import { createTilePrefetcher } from '../utils/tilePrefetch'
+import { watchTileDownloads } from '../utils/connectionSpeed'
 
 mapboxgl.accessToken = MAPBOX_TOKEN
 
@@ -17,14 +21,26 @@ const POLL_INTERVAL = 50
 const STRAGGLER_WAIT = 3000
 // Tiles loaded for each one still missing before starting without it.
 const STRAGGLER_RATIO = 4
-// A running round pauses when this long passes with requests piling up
-// unanswered and no tile arriving.
-const HUNG_TIMEOUT = 5000
-const HUNG_CHECK_INTERVAL = 500
+// With most of the picture there and nothing more arriving for this long, what's
+// missing is asked for again. Longer if the connection needs longer for it.
+const STUCK_AFTER = 2000
+// A running round pauses to catch up when much of the picture has been missing
+// for this long, whether the connection is too slow or has stopped answering.
+const BEHIND_TIMEOUT = 1500
+const BEHIND_CHECK_INTERVAL = 250
 // Say something once a wait is long enough to look like nothing is happening.
 const SLOW_NOTICE_DELAY = 1000
 // Give up waiting and offer Retry. The tiles are still watched after this.
 const LOAD_TIMEOUT = 12000
+// The longest a round with its opening picture in is held back to download ahead.
+const BUFFER_TIMEOUT = 6000
+// A head start shorter than this isn't worth holding a round back for.
+const NO_WAIT = 500
+// How far short of its measured speed a connection may fall without the zoom
+// overtaking the downloads.
+const SPEED_MARGIN = 0.75
+// Above this, more is gained by asking for more at once.
+const FAST_BYTES_PER_SECOND = 750_000
 // How often a round stalled on failed requests tries them again by itself.
 const AUTO_RETRY_INTERVAL = 3000
 
@@ -34,11 +50,16 @@ const STYLE_URL = 'mapbox://styles/mapbox/satellite-v9'
 // the types require font options that the map fills in itself.)
 const FRESH_STYLE = { diff: false } as Parameters<mapboxgl.Map['setStyle']>[1]
 
+const savesData = () => !!(navigator as { connection?: { saveData?: boolean } }).connection?.saveData
+const isMapTile = (url: string) => /\/v4\/[^/]+\/\d+\/\d+\/\d+/.test(url)
+
 // Hosts whose failures never affect the imagery (telemetry pings).
 const BENIGN_ERROR_HOSTS = ['events.mapbox.com']
 
 interface MapRevealProps {
   city: City | undefined
+  // The next round's, to download ahead.
+  nextCity: City | undefined
   // Incremented by the parent exactly once per round start. The map is a
   // single persistent instance, so we can't rely on `city` identity alone
   // to detect a new round (the same city can recur across separate games).
@@ -63,11 +84,37 @@ interface MapRevealProps {
 // clock going. stalled: picture lost or never arrived, clock paused.
 type MapState = 'idle' | 'waiting' | 'running' | 'stalled'
 
+// Islands and airports carry their own reveal bounds (islands vary hugely in
+// size); cities leave these undefined and fall back to the shared 15→10 defaults.
+const zoomRange = (city: City) => ({
+  startZoom: city.startZoom ?? DEFAULT_START_ZOOM,
+  endZoom: city.endZoom ?? DEFAULT_END_ZOOM,
+})
+
+// Swaps each raster source for a fresh one with `tileSize`, which refetches the
+// TileJSON and every tile, errored ones included. Not source.reload(): that
+// doesn't cancel requests still out, and hung ones would keep every request
+// slot, leaving the new ones queued for good. Returns whether there were any.
+function replaceRasterSources(map: mapboxgl.Map, tileSize: number): boolean {
+  const style = map.getStyle()
+  const rasters = Object.entries(style?.sources ?? {}).filter(([, s]) => s.type === 'raster')
+  for (const [id, source] of rasters) {
+    const layers = style!.layers.flatMap((layer, i, all) =>
+      'source' in layer && layer.source === id ? [{ layer, before: all[i + 1]?.id }] : [])
+    layers.forEach(({ layer }) => map.removeLayer(layer.id))
+    map.removeSource(id)
+    map.addSource(id, { ...source, tileSize } as mapboxgl.RasterSourceSpecification)
+    // Last first, so that the layer each goes before is already back.
+    layers.reverse().forEach(({ layer, before }) => map.addLayer(layer, before))
+  }
+  return rasters.length > 0
+}
+
 // memo: App re-renders on every 200ms game-timer tick, but every prop passed
 // here (the city from state.cities, the roundToken, the useCallback'd
 // startTimer and pauseTimer, the stable setMapError, numbers and booleans) is
 // unchanged between ticks, so the map component skips those renders entirely.
-export const MapReveal = memo(function MapReveal({ city, roundToken, duration = 30000, startElapsed, playing, onRoundStart, onRoundPause, onCoverChange, onError, debug }: MapRevealProps) {
+export const MapReveal = memo(function MapReveal({ city, nextCity, roundToken, duration = 30000, startElapsed, playing, onRoundStart, onRoundPause, onCoverChange, onError, debug }: MapRevealProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const mapRef = useRef<mapboxgl.Map | null>(null)
   const rafRef = useRef<number>(0)
@@ -95,6 +142,8 @@ export const MapReveal = memo(function MapReveal({ city, roundToken, duration = 
   const [mapUnavailable, setMapUnavailable] = useState<'no-token' | 'no-webgl' | null>(null)
   const [mapState, setMapState] = useState<MapState>('idle')
   const [slow, setSlow] = useState(false)
+  // How much of what a round is waiting for has arrived, in percent.
+  const [progress, setProgress] = useState<number | null>(null)
 
   // Lives as long as the map, because a failed source or tile does too.
   const [health] = useState(createImageryHealth)
@@ -106,6 +155,21 @@ export const MapReveal = memo(function MapReveal({ city, roundToken, duration = 
   // The last round was left without its picture, so its requests may never
   // answer. A resumed round lands on the same view and would wait on them again.
   const unansweredRef = useRef(false)
+  const downloadsRef = useRef<ReturnType<typeof watchTileDownloads> | null>(null)
+  const [prefetcher] = useState(() => createTilePrefetcher(
+    health.outstanding,
+    () => {
+      const speed = downloadsRef.current?.speed()
+      return !!speed && (speed.distant || speed.bytesPerSecond > FAST_BYTES_PER_SECOND)
+    },
+  ))
+  // The tileSize the map's source has now.
+  const tileSizeRef = useRef(NORMAL_TILES)
+  // Whether sharp tiles have failed to keep up. It may be the device that's slow,
+  // which the connection's speed wouldn't show.
+  const tooSharpRef = useRef(false)
+  // The tile size picked for the next round when its download began.
+  const nextSizeRef = useRef<{ city: City; tileSize: number } | null>(null)
   // The current round's controls, for listeners that outlive a round.
   const roundRef = useRef<{ retry: (manual: boolean) => void; tileFailed: (status?: number) => void } | null>(null)
 
@@ -117,6 +181,8 @@ export const MapReveal = memo(function MapReveal({ city, roundToken, duration = 
   useEffect(() => { onRoundPauseRef.current = onRoundPause }, [onRoundPause])
   const cityRef = useRef(city)
   useEffect(() => { cityRef.current = city }, [city])
+  const nextCityRef = useRef(nextCity)
+  useEffect(() => { nextCityRef.current = nextCity }, [nextCity])
   const onRoundStartRef = useRef(onRoundStart)
   useEffect(() => { onRoundStartRef.current = onRoundStart }, [onRoundStart])
   const onErrorRef = useRef(onError)
@@ -146,6 +212,14 @@ export const MapReveal = memo(function MapReveal({ city, roundToken, duration = 
         keyboard: false,
         doubleClickZoom: false,
         touchZoomRotate: false,
+        transformRequest: (url, type) => {
+          if (type !== 'Tile' || !isMapTile(url)) return { url }
+          // The full-size image, which mapbox-gl leaves out for COARSE tiles on
+          // a standard screen.
+          const fullSize = url.replace(/(\/\d+\/\d+\/\d+)(?=\.)/, '$1@2x')
+          prefetcher.learn(fullSize)
+          return { url: fullSize }
+        },
       })
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
@@ -157,6 +231,8 @@ export const MapReveal = memo(function MapReveal({ city, roundToken, duration = 
     // the bottom-right and would cover a bottom-right attribution "i" button,
     // which Mapbox's terms require to stay visible.
     map.addControl(new mapboxgl.AttributionControl({ compact: true }), 'bottom-left')
+    // Before the style's own source has asked for any tiles.
+    map.on('style.load', () => replaceRasterSources(map, tileSizeRef.current))
     map.once('load', () => {
       styleReadyRef.current = true
       // A pre-load error card may be showing from a transient failure.
@@ -222,8 +298,11 @@ export const MapReveal = memo(function MapReveal({ city, roundToken, duration = 
         renderedRef.current = false
       }
       // A 404 also arrives here, as 'errored': neither a load nor a failure.
-      const { tile } = e as { tile?: { state?: string } }
-      if (tile?.state === 'loaded') health.tileLoaded()
+      const { tile } = e as { tile?: { state?: string; tileID: { canonical: { z: number; x: number; y: number } } } }
+      if (tile?.state === 'loaded') {
+        health.tileLoaded()
+        prefetcher.arrived(tile.tileID.canonical)
+      }
     })
     map.on('sourcedataloading', (e) => {
       const { tile } = e as { tile?: RequestedTile }
@@ -236,14 +315,58 @@ export const MapReveal = memo(function MapReveal({ city, roundToken, duration = 
     }
     window.addEventListener('online', handleOnline)
     mapRef.current = map
+    const downloads = watchTileDownloads(isMapTile)
+    downloadsRef.current = downloads
 
     return () => {
       window.removeEventListener('online', handleOnline)
       cancelAnimationFrame(rafRef.current)
+      prefetcher.stop()
+      downloads.stop()
       map.remove()
       mapRef.current = null
     }
-  }, [health])
+  }, [health, prefetcher])
+
+  // Everything a round at `target` will show, soonest first, in tiles of the
+  // given size.
+  const tilesOf = useCallback((map: mapboxgl.Map, target: City, tileSize: number) => {
+    const { clientWidth: width, clientHeight: height } = map.getContainer()
+    return zoomPathTiles({ lng: target.lng, lat: target.lat, ...zoomRange(target), duration, width, height, tileSize })
+  }, [duration])
+
+  // How many tiles a second to count on, or null for not known yet.
+  const dependableSpeed = useCallback(() => {
+    const speed = downloadsRef.current?.speed()
+    return speed && !speed.unsure ? speed.tilesPerSecond * SPEED_MARGIN : null
+  }, [])
+
+  const pickSize = useCallback((map: mapboxgl.Map, target: City, patience: Patience, from = 0) => pickTileSize({
+    missing: tileSize => tilesFrom(tilesOf(map, target, tileSize), from).filter(tile => !prefetcher.has(tile)),
+    from,
+    tilesPerSecond: dependableSpeed(),
+    promising: downloadsRef.current?.speed()?.unsure ?? false,
+    patience,
+    // The same rule as mapbox-gl's own for using double-size images.
+    sharp: window.devicePixelRatio >= 2 && !savesData() && !tooSharpRef.current,
+  }), [tilesOf, dependableSpeed, prefetcher])
+
+  // The next round's tiles, while this one is being played or its result read.
+  const nextTiles = useCallback((map: mapboxgl.Map) => {
+    const next = nextCityRef.current
+    if (!next || savesData()) return []
+    // Picked once: changing it would waste what has been downloaded.
+    if (nextSizeRef.current?.city !== next) nextSizeRef.current = { city: next, tileSize: pickSize(map, next, NEXT_ROUND) }
+    return tilesOf(map, next, nextSizeRef.current.tileSize)
+  }, [tilesOf, pickSize])
+
+  // Between rounds the finished one's tiles stop mattering.
+  useEffect(() => {
+    if (playing) return
+    const map = mapRef.current
+    if (map && nextCity) prefetcher.load(nextTiles(map))
+    else prefetcher.stop()
+  }, [playing, nextCity, nextTiles, prefetcher])
 
   // Snap to the round's city and run the zoom-out reveal — fires exactly
   // once per round via roundToken, independent of whether the city repeats.
@@ -260,11 +383,7 @@ export const MapReveal = memo(function MapReveal({ city, roundToken, duration = 
 
     cancelAnimationFrame(rafRef.current)
 
-    // Islands and airports carry their own reveal bounds (islands vary hugely
-    // in size); cities leave these undefined and fall back to the shared
-    // 15→10 defaults.
-    const startZoom = activeCity.startZoom ?? DEFAULT_START_ZOOM
-    const endZoom = activeCity.endZoom ?? DEFAULT_END_ZOOM
+    const { startZoom, endZoom } = zoomRange(activeCity)
     const zoomAt = (ms: number) => startZoom - easeOutQuad(Math.min(ms / duration, 1)) * (startZoom - endZoom)
 
     let state: MapState = 'waiting'
@@ -278,7 +397,18 @@ export const MapReveal = memo(function MapReveal({ city, roundToken, duration = 
     let broken = false
     let pollTimer = 0
     let retryTimer = 0
-    let hungTimer = 0
+    let behindTimer = 0
+    // The tiles this round's zoom will need, soonest first.
+    let path: PathTile[] = []
+    // Whether the tile size was picked without knowing the connection's speed.
+    let sizeGuessed = false
+
+    const switchTo = (tileSize: number) => {
+      path = tilesOf(map, activeCity, tileSize)
+      tileSizeRef.current = tileSize
+      const { clientWidth, clientHeight } = map.getContainer()
+      health.setTilesInView((clientWidth / tileSize + 1) * (clientHeight / tileSize + 1))
+    }
 
     const enter = (next: MapState) => {
       state = next
@@ -297,28 +427,45 @@ export const MapReveal = memo(function MapReveal({ city, roundToken, duration = 
     const stopTimers = () => {
       clearInterval(pollTimer)
       clearInterval(retryTimer)
-      clearInterval(hungTimer)
+      clearInterval(behindTimer)
     }
 
-    // Requests that hang raise no error, so a running round has to look for
-    // them. One missing tile isn't worth stopping for, like one failed one.
-    const watchForHang = () => {
-      let since = Date.now()
-      let seen = health.loads()
-      hungTimer = window.setInterval(() => {
-        // Counted from when the requests piled up, not from the last tile:
-        // late in a round the zoom can go seconds without needing one.
-        if (!playingRef.current || health.outstanding() < TILE_FAILURE_LIMIT || health.loads() !== seen) {
-          since = Date.now()
-          seen = health.loads()
-          return
-        }
-        if (Date.now() - since < HUNG_TIMEOUT) return
-        // Merely slow as far as anyone knows: no reload, just wait for them.
-        stall(false)
-        health.reset()
+    // Like a video that runs out: stop until there's enough to go on with. A
+    // request that hangs raises no error, so this is also what notices those.
+    const watchForGaps = () => {
+      behindTimer = window.setInterval(() => {
+        if (!playingRef.current || !health.missingMuch(BEHIND_TIMEOUT)) return
+        hold()
+        enter('waiting')
+        // The next round's were picked for a better connection than this.
+        nextSizeRef.current = null
+        if (tileSizeRef.current === SHARP_TILES) tooSharpRef.current = true
+        // Coarser tiles for what's left, since these didn't keep up.
+        if (tileSizeRef.current < COARSE_TILES) {
+          switchTo(tileSizeRef.current * 2)
+          askAgain()
+        } else health.reset()
         wait()
-      }, HUNG_CHECK_INTERVAL)
+      }, BEHIND_CHECK_INTERVAL)
+    }
+
+    // Downloads the rest of this round, then the next one.
+    const prefetch = () => {
+      const rest = playingRef.current ? path.filter(tile => tile.neededAt > zoomMs) : []
+      prefetcher.load([...rest, ...nextTiles(map)])
+    }
+
+    // Whether the zoom can start and not overtake its downloads. How long that
+    // takes depends on the connection: nothing at all on a good one.
+    const buffered = () => {
+      const pending = path.filter(tile => tile.neededAt > zoomMs && !prefetcher.settled(tile))
+      const speed = dependableSpeed()
+      const missing = speed ? tilesToWaitFor(pending, zoomMs, speed) : 0
+      const arrived = path.length - pending.length
+      const percent = Math.floor(100 * arrived / Math.max(1, arrived + missing))
+      // The estimate moves with the speed, but shouldn't be seen to go back.
+      setProgress(shown => Math.max(shown ?? 0, percent))
+      return !speed || missing / speed * 1000 <= NO_WAIT
     }
 
     const run = () => {
@@ -333,16 +480,21 @@ export const MapReveal = memo(function MapReveal({ city, roundToken, duration = 
         if (ms < duration) rafRef.current = requestAnimationFrame(tick)
       }
       rafRef.current = requestAnimationFrame(tick)
-      watchForHang()
+      watchForGaps()
     }
 
-    const stall = (failed: boolean) => {
+    // Holds the zoom and the clock where they are.
+    const hold = () => {
       if (state === 'running') {
         cancelAnimationFrame(rafRef.current)
         zoomMs = Date.now() - startedAt
       }
-      clearInterval(hungTimer)
+      clearInterval(behindTimer)
       onRoundPauseRef.current()
+    }
+
+    const stall = (failed: boolean) => {
+      hold()
       enter('stalled')
       // A card from a failed first load says more than this stall can (it may
       // be the token restriction), so it stays.
@@ -362,41 +514,84 @@ export const MapReveal = memo(function MapReveal({ city, roundToken, duration = 
     const wait = () => {
       clearInterval(pollTimer)
       setSlow(false)
+      setProgress(null)
       const began = Date.now()
+      let loads = health.loads()
+      let lastLoad = began
+      let askedAgain = false
+      // When there was first a picture to start on.
+      let readyAt = 0
       pollTimer = window.setInterval(() => {
-        const waited = Date.now() - began
+        const now = Date.now()
+        const waited = now - began
         if (waited >= SLOW_NOTICE_DELAY) setSlow(true)
+        if (health.loads() !== loads) {
+          loads = health.loads()
+          lastLoad = now
+        }
+        const speed = dependableSpeed()
+        if (sizeGuessed && !readyAt && speed && styleReadyRef.current) {
+          // The first round can start before there's been enough to measure.
+          sizeGuessed = false
+          const tileSize = pickSize(map, activeCity, THIS_ROUND, zoomMs)
+          if (tileSize !== tileSizeRef.current) {
+            switchTo(tileSize)
+            askAgain()
+          }
+          return
+        }
         const due = waited >= SETTLE_DELAY && styleReadyRef.current
+        // A few hung requests among answered ones. What has already arrived comes
+        // back from the browser's cache.
+        if (due && !askedAgain && !readyAt && health.source() === 'ok' && loads > 0 && health.outstanding() > 0
+          && now - lastLoad >= Math.max(STUCK_AFTER, 2000 * health.outstanding() / (speed ?? 1))) {
+          askedAgain = true
+          askAgain()
+          return
+        }
         const settled = due && health.source() === 'ok' && renderedRef.current && map.areTilesLoaded()
-        // A few hung tiles shouldn't keep a mostly loaded picture from the
-        // player.
+        // Still hung? That shouldn't keep a mostly loaded picture from the player.
         const goodEnough = due && waited >= STRAGGLER_WAIT && renderedRef.current && health.usable()
-          && health.loads() > 0 && health.loads() >= STRAGGLER_RATIO * health.outstanding()
-        if ((settled && health.usable()) || goodEnough) run()
+          && loads > 0 && loads >= STRAGGLER_RATIO * health.outstanding() && !health.missingMuch()
+        if ((settled && health.usable()) || goodEnough) {
+          if (!readyAt) {
+            readyAt = now
+            // The connection is free for the rest.
+            prefetch()
+          }
+          const enough = buffered() || now - readyAt >= BUFFER_TIMEOUT
+          // Once the round is over there's nothing to keep up with. Until then,
+          // it doesn't start in a tab that nobody is looking at.
+          if (!playingRef.current || (enough && !document.hidden)) run()
+          else if (state === 'stalled') {
+            // Nothing is wrong any more, so the notice replaces the card.
+            clearCard()
+            enter('waiting')
+          }
+        }
         // Settled but mostly failed, or no TileJSON to get tiles from.
         else if (settled || (due && health.source() === 'failed')) stall(true)
-        else if (state === 'waiting' && waited >= LOAD_TIMEOUT) stall(false)
+        else if (waited >= LOAD_TIMEOUT) {
+          if (state === 'waiting') stall(false)
+          // An automatic retry that hangs. The card it left up may be the one
+          // without a Retry button.
+          else if (styleReadyRef.current) showCard()
+        }
       }, POLL_INTERVAL)
     }
 
-    // Refetches the TileJSON and every tile, errored ones included. By replacing
-    // the source: source.reload() doesn't cancel requests still out, and hung
-    // ones would keep every request slot, leaving the new ones queued for good.
     const reloadSources = () => {
-      const style = map.getStyle()
-      const rasters = Object.entries(style?.sources ?? {}).filter(([, s]) => s.type === 'raster')
+      // The map would wait on a hung request here for the same tile.
+      prefetcher.stop()
       // With nothing to reload there'd be no answer to end 'pending'.
-      if (rasters.length) health.sourceReloading()
-      for (const [id, source] of rasters) {
-        const layers = style!.layers.flatMap((layer, i, all) =>
-          'source' in layer && layer.source === id ? [{ layer, before: all[i + 1]?.id }] : [])
-        layers.forEach(({ layer }) => map.removeLayer(layer.id))
-        map.removeSource(id)
-        map.addSource(id, source)
-        // Last first, so that the layer each goes before is already back.
-        layers.reverse().forEach(({ layer, before }) => map.addLayer(layer, before))
-      }
+      if (replaceRasterSources(map, tileSizeRef.current)) health.sourceReloading()
       unansweredRef.current = false
+    }
+    const askAgain = () => {
+      health.reset()
+      renderedRef.current = false
+      reloadSources()
+      map.triggerRepaint()
     }
 
     // manual: the Retry button. It swaps the card for the loading notice, so
@@ -404,7 +599,9 @@ export const MapReveal = memo(function MapReveal({ city, roundToken, duration = 
     // rather than make it blink every few seconds.
     const retry = (manual: boolean) => {
       const preload = !styleReadyRef.current
-      if (preload ? !manual && !preloadFailedRef.current && state !== 'stalled' : state !== 'stalled') return
+      // Requests from before the network came back may never be answered.
+      const unanswered = state === 'waiting' && (health.source() === 'pending' || health.outstanding() > 0)
+      if (preload ? !manual && !preloadFailedRef.current && state !== 'stalled' : state !== 'stalled' && !unanswered) return
       if (manual) {
         clearCard()
         enter('waiting')
@@ -416,10 +613,7 @@ export const MapReveal = memo(function MapReveal({ city, roundToken, duration = 
         // re-request the style.
         map.setStyle(STYLE_URL, FRESH_STYLE)
       } else {
-        health.reset()
-        renderedRef.current = false
-        reloadSources()
-        map.triggerRepaint()
+        askAgain()
       }
       wait()
     }
@@ -436,8 +630,15 @@ export const MapReveal = memo(function MapReveal({ city, roundToken, duration = 
       // would count as loaded, or never answered, which would be waited on again.
       // It may have been left before the hang showed, so what's still out counts
       // too; a jump to a new view cancels those by itself.
-      const stuck = zoomMs > 0 && health.outstanding() >= TILE_FAILURE_LIMIT
-      if (health.needsReload() || unansweredRef.current || stuck) reloadSources()
+      const stuck = zoomMs > 0 && health.missingMuch()
+      // Picked afresh, with what has been downloaded ahead counted in: a quick
+      // guess leaves less time for that than was allowed for.
+      const tileSize = pickSize(map, activeCity, THIS_ROUND, zoomMs)
+      sizeGuessed = dependableSpeed() === null
+      nextSizeRef.current = null
+      const resized = tileSize !== tileSizeRef.current
+      switchTo(tileSize)
+      if (health.needsReload() || unansweredRef.current || stuck || resized) reloadSources()
       wait()
     }
 
@@ -479,7 +680,7 @@ export const MapReveal = memo(function MapReveal({ city, roundToken, duration = 
       cancelAnimationFrame(rafRef.current)
       roundRef.current = null
     }
-  }, [roundToken, duration, health])
+  }, [roundToken, duration, health, prefetcher, tilesOf, dependableSpeed, pickSize, nextTiles])
 
   // Re-attempts loading the current round's imagery without touching its score
   // or round — only the clock waits until there's a picture again.
@@ -536,6 +737,8 @@ export const MapReveal = memo(function MapReveal({ city, roundToken, duration = 
             color: '#aaa',
           }}>
             Loading satellite image…
+            {/* Not read out: it changes too often for a screen reader. */}
+            {progress !== null && <span aria-hidden="true"> {progress}%</span>}
           </p>
         </div>
       )}
