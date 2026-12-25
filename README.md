@@ -8,7 +8,7 @@ Watch a satellite view slowly zoom out from a city, island, or airport, and race
 
 - Each game is 5 rounds. Every round shows a different place, starting fully zoomed in on a satellite view that gradually zooms out over 30 seconds.
 - Type a guess into the autocomplete input — the sooner you guess correctly, the more points you score. Guessing after the timer runs out scores 0 for that round.
-- The clock only runs while the satellite picture is showing. If the picture is slow to load or the connection drops, the clock waits, and a **Retry** button appears if it can't load.
+- The clock only runs while the satellite picture is showing. If the picture is slow to load or the connection drops, the clock waits, and a **Retry** button appears if it can't load. On a slow connection a round starts a few seconds later, once enough is downloaded to keep up with the zoom.
 - **Difficulty**: Easy, Medium, or Hard, which controls how obscure the round's places are. Airports adds a fourth tier, **Extreme** ("Where?"), for places most people couldn't find on a map.
 - **Mode**: Daily Challenge, US Cities, Global, Islands, or Airports — pick before you start.
   - US mode draws from well-known American metros; Global mode adds international cities and matches guesses regardless of accents (e.g. typing "sao paulo" still matches "São Paulo, Brazil").
@@ -77,6 +77,15 @@ The `/api/submit-daily` function is pre-bundled from `functions-src/` into a sel
 ## Version history
 
 No formal releases/tags yet — this is a running log of notable changes, most recent first.
+
+**2026-12-25 — Much smoother on slow connections**
+- The satellite picture is made of square tiles, and on a slow connection the zoom used to outrun them, leaving blank squares. Measured with real map images on a laptop-sized screen, during the first 12 seconds of a round: at 1.5 Mbps about 21% of the picture was blank, and at 0.7 Mbps about 53%. Now both are at or near zero.
+  - **Bigger tiles:** about a third as many requests for the same sharpness on a standard screen. High-resolution screens get a slightly softer picture unless the connection is fast enough for the sharper one.
+  - **Downloading ahead:** the game fetches the rest of the zoom before it's needed, then the whole next round while you play this one, so later rounds usually start right away.
+  - **A head start when it's needed:** on a slow connection a round can wait a few seconds after its opening picture has arrived (6 at most), showing a percentage. On a good one it doesn't wait.
+  - **Coarser instead of blank:** on a very slow connection the picture is softer. If the connection gets worse during a round, the clock pauses, catches up and goes on that way.
+- When a single tile gets stuck, it's asked for again after 2 seconds. A stuck request can no longer hold up a round, and a round no longer starts in a tab that you've switched away from.
+- The game downloads more than before if you guess quickly, because the rest of the zoom and the next round are fetched either way. Guessing after 5 seconds every round, a five-round game is about 24MB instead of 15MB on a laptop, and 20MB instead of 13MB on a phone. At 15 seconds a round it's about the same as before. With the browser's data saver on, the next round isn't fetched early.
 
 **2026-12-23 — Mapbox's "i" button no longer hides behind the guess box**
 - On phones the guess box covered most of the "i" button that shows the map credits, which Mapbox's terms require to stay visible. It now sits beside the Mapbox logo, in a strip under the guess box, and its text opens there too. The guess box is 8 to 9 pixels higher to make room. The same layout is used on every screen size.

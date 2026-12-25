@@ -291,6 +291,7 @@ function App({ onGameActiveChange }: { onGameActiveChange?: (active: boolean) =>
       }}>
         <MapReveal
           city={activeCity}
+          nextCity={state.cities[state.activeCityIndex + 1]}
           roundToken={roundToken}
           duration={ROUND_DURATION * 1000}
           startElapsed={state.roundStartElapsed}
