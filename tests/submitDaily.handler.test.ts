@@ -10,7 +10,16 @@ const rpc = vi.fn()
 // The profile lookup: from('profiles').select(..).eq('id', ..).maybeSingle().
 const maybeSingle = vi.fn()
 const eq = vi.fn(() => ({ maybeSingle }))
-const from = vi.fn(() => ({ select: () => ({ eq }) }))
+// Removing a guest's row: from('guest_daily_results').delete().eq(..).eq(..).
+const removeGuest = vi.fn()
+const guestFilters: [string, string][] = []
+const filter = {
+  eq(column: string, value: string) {
+    guestFilters.push([column, value])
+    return guestFilters.length < 2 ? filter : removeGuest()
+  },
+}
+const from = vi.fn((_table: string) => ({ select: () => ({ eq }), delete: () => filter }))
 vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({ auth: { getUser }, rpc, from }) }))
 
 const TODAY = '2026-11-17'
@@ -37,6 +46,8 @@ beforeEach(() => {
   getUser.mockReset().mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null })
   rpc.mockReset().mockResolvedValue({ data: [{ current_streak: 3, best_streak: 5 }], error: null })
   maybeSingle.mockReset()
+  removeGuest.mockReset().mockResolvedValue({ error: null })
+  guestFilters.length = 0
   from.mockClear()
   eq.mockClear()
 })
@@ -216,6 +227,74 @@ describe('submit-daily handler', () => {
       rpc.mockResolvedValue({ data: null, error: { code: '23505', message: 'duplicate key' } })
       expect((await call(run(11))).status).toBe(500)
       expect(rpc).toHaveBeenCalledTimes(1)
+      expect(from).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('guests', () => {
+    const GUEST = '3f0c1a52-9f0e-4a55-8f0b-1c2d3e4f5a6b'
+    const run = (extra: object = {}) => ({ dateKey: TODAY, rounds: five(), guestId: GUEST, ...extra })
+
+    it('scores the run itself and records it under the id alone', async () => {
+      const { status, json } = await call({ ...run(), totalScore: 99_999, priorStreak: 12 }, { token: null })
+      const total = difficulties.reduce((sum, d) => sum + 850 * MULT[d], 0)
+      expect(status).toBe(200)
+      expect(json).toMatchObject({ totalScore: total, currentStreak: 0, bestStreak: 0 })
+      expect(getUser).not.toHaveBeenCalled()
+      expect(rpc).toHaveBeenCalledTimes(1)
+      const [name, args] = rpc.mock.calls[0]
+      expect(name).toBe('submit_guest_daily_run')
+      expect(args).toEqual({ p_guest_id: GUEST, p_date_key: TODAY, p_total_score: total, p_rounds: args.p_rounds })
+      expect(args.p_rounds.map((r: { difficulty: string }) => r.difficulty)).toEqual(difficulties)
+      expect(from).not.toHaveBeenCalled()
+    })
+
+    it.each([undefined, null, '', 'me', 7, {}, `${GUEST}x`, [GUEST]])('refuses a guest with the id %j', async guestId => {
+      expect((await call(run({ guestId }), { token: null })).status).toBe(401)
+      expect(rpc).not.toHaveBeenCalled()
+    })
+
+    it('never takes a bad session for a guest', async () => {
+      getUser.mockResolvedValue({ data: { user: null }, error: { message: 'bad jwt' } })
+      expect((await call(run())).status).toBe(401)
+      expect(rpc).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['another day', { dateKey: '2026-11-16' }, 400],
+      ['a different set of cities', { rounds: names.map(n => ({ elapsedSeconds: 5, cityName: `${n}!` })) }, 409],
+    ])('applies the same checks: %s', async (_label, extra, code) => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      expect((await call(run(extra), { token: null })).status).toBe(code)
+      expect(rpc).not.toHaveBeenCalled()
+    })
+
+    it('reports a failed write as a 500', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      rpc.mockResolvedValue({ data: null, error: { code: 'PGRST202', message: 'no function' } })
+      expect((await call(run(), { token: null })).status).toBe(500)
+    })
+
+    it("removes the guest's row once the run is recorded for an account", async () => {
+      expect((await call(run())).status).toBe(200)
+      expect(rpc.mock.calls[0][0]).toBe('submit_daily_run')
+      expect(from).toHaveBeenCalledWith('guest_daily_results')
+      expect(guestFilters).toEqual([['guest_id', GUEST], ['date_key', TODAY]])
+      expect(rpc.mock.invocationCallOrder[0]).toBeLessThan(removeGuest.mock.invocationCallOrder[0])
+    })
+
+    it('leaves it alone when recording fails, and answers 200 when only the removal does', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      removeGuest.mockResolvedValue({ error: { message: 'boom' } })
+      expect((await call(run())).status).toBe(200)
+      from.mockClear()
+      rpc.mockResolvedValue({ data: null, error: { message: 'boom' } })
+      expect((await call(run())).status).toBe(500)
+      expect(from).not.toHaveBeenCalled()
+    })
+
+    it('touches no guest row for an account that was never a guest here', async () => {
+      await call(rounds(...five()))
       expect(from).not.toHaveBeenCalled()
     })
   })

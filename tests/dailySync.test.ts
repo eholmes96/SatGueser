@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { assignStoredRun, getDailyChallengeStorage, markDailySynced, recordCompletion } from '../src/utils/dailyChallengeStorage'
+import { assignStoredRun, getDailyChallengeStorage, markDailySynced, recordCompletion, resetDailyChallengeStorage } from '../src/utils/dailyChallengeStorage'
 
 // syncDaily / watchDailySync with Supabase and fetch replaced: who gets which
 // stored run, what goes with it, and when it is retried. The storage is the
@@ -20,6 +20,8 @@ const signIn = (id: string) => { session = { access_token: `jwt-${id}`, user: { 
 const respond = (status: number, currentStreak = 1) =>
   new Response(JSON.stringify({ totalScore: 100, currentStreak, bestStreak: currentStreak }), { status })
 const sentBody = (call = 0) => JSON.parse(fetchMock.mock.calls[call][1].body as string)
+const sentToken = (call = 0) => fetchMock.mock.calls[call][1].headers.Authorization
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 
 const run = {
   totalScore: 100,
@@ -62,13 +64,11 @@ afterEach(() => {
 })
 
 describe('syncDaily', () => {
-  it('does nothing without Supabase, a session or a completed run', async () => {
-    signIn('a')
+  it('does nothing without Supabase or a completed run', async () => {
     expect(await sync.syncDaily()).toBeNull() // nothing completed
-    playUpToToday(1)
-    session = null
-    expect(await sync.syncDaily()).toBeNull()
     signIn('a')
+    expect(await sync.syncDaily()).toBeNull()
+    playUpToToday(1)
     mock.client = null
     vi.resetModules()
     expect(await (await import('../src/lib/submitDaily')).syncDaily()).toBeNull()
@@ -158,7 +158,8 @@ describe('syncDaily', () => {
     expect(getDailyChallengeStorage()).toMatchObject({ streak: 6, unclaimed: 1 })
     signIn('p')
     await sync.syncDaily()
-    expect(sentBody()).not.toHaveProperty('priorStreak')
+    expect(sentToken(1)).toBe('Bearer jwt-p')
+    expect(sentBody(1)).not.toHaveProperty('priorStreak')
   })
 
   it("carries 30 guest days to a new account on a device another once used", async () => {
@@ -262,6 +263,107 @@ describe('syncDaily', () => {
   })
 })
 
+describe("a guest's run", () => {
+  it('is sent once, under a random id and without a streak', async () => {
+    playUpToToday(3)
+    expect(await sync.syncDaily()).not.toBeNull()
+    expect(sentToken()).toBeUndefined()
+    expect(sentBody()).toEqual({
+      dateKey: TODAY,
+      rounds: [{ cityName: 'x', elapsedSeconds: 3, wrongGuesses: 2 }],
+      guestId: expect.stringMatching(UUID),
+    })
+    // Still a guest's, streak and all.
+    expect(getDailyChallengeStorage()).toMatchObject({ streak: 3, unclaimed: 3, lastCompleted: { sentAsGuest: true } })
+    expect(getDailyChallengeStorage()).not.toHaveProperty('account')
+    expect(getDailyChallengeStorage().lastCompleted).not.toHaveProperty('synced')
+    expect(await sync.syncDaily()).toBeNull()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('still goes to the account that signs in, with its streak and the id to replace', async () => {
+    playUpToToday(3)
+    await sync.syncDaily()
+    signIn('a')
+    await sync.syncDaily()
+    expect(sentToken(1)).toBe('Bearer jwt-a')
+    expect(sentBody(1)).toMatchObject({ priorStreak: 2, guestId: sentBody().guestId })
+    expect(getDailyChallengeStorage()).toMatchObject({ account: 'a', lastCompleted: { synced: true } })
+    // Signed out again, it's the account's and stays off the board as a guest's.
+    session = null
+    await sync.syncDaily()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it("is never made of an account's run whose owner has signed out", async () => {
+    signIn('a')
+    fetchMock.mockImplementationOnce(async () => respond(500))
+    await sync.syncDaily(recordCompletion(TODAY, run), { justPlayed: true })
+    session = null
+    expect(await sync.syncDaily()).toBeNull()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps its id when it is sent again or the day is replayed, but not the next day', async () => {
+    playUpToToday(1)
+    fetchMock.mockImplementationOnce(async () => respond(500))
+    await sync.syncDaily()
+    expect(getDailyChallengeStorage().lastCompleted?.sentAsGuest).toBeUndefined()
+    await sync.syncDaily()
+    resetDailyChallengeStorage()
+    await sync.syncDaily(recordCompletion(TODAY, run), { justPlayed: true })
+    vi.setSystemTime(new Date('2026-11-18T17:00:00Z'))
+    await sync.syncDaily(recordCompletion('2026-11-18', run), { justPlayed: true })
+    const ids = fetchMock.mock.calls.map((_, i) => sentBody(i).guestId)
+    expect(ids[1]).toBe(ids[0])
+    expect(ids[2]).toBe(ids[0])
+    expect(ids[3]).toMatch(UUID)
+    expect(ids[3]).not.toBe(ids[0])
+  })
+
+  it('keeps its id for as long as the page is open when it cannot be stored', async () => {
+    // An older day's id is still readable, as when the storage is full.
+    localStorage.setItem('satgueser.guestId.v1', JSON.stringify({ dateKey: YESTERDAY, id: 'old' }))
+    vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('QuotaExceededError') })
+    const updated = recordCompletion(TODAY, run)
+    await sync.syncDaily(updated)
+    await sync.syncDaily(updated)
+    expect(sentBody().guestId).toMatch(UUID)
+    expect(sentBody(1).guestId).toBe(sentBody().guestId)
+  })
+
+  it.each(['junk', '{"dateKey":"2026-11-17"}', 'null', '[]'])('makes a new id when the stored one is %s', async stored => {
+    localStorage.setItem('satgueser.guestId.v1', stored)
+    playUpToToday(1)
+    await sync.syncDaily()
+    expect(sentBody().guestId).toMatch(UUID)
+  })
+})
+
+describe('onDailySent', () => {
+  it("fires when a run is recorded, a guest's or an account's, and not otherwise", async () => {
+    const onSent = vi.fn()
+    const stop = sync.onDailySent(onSent)
+    playUpToToday(1)
+    fetchMock.mockImplementationOnce(async () => respond(500))
+    await sync.syncDaily()
+    expect(onSent).toHaveBeenCalledTimes(0)
+    await sync.syncDaily()
+    expect(onSent).toHaveBeenCalledTimes(1)
+    signIn('a')
+    await sync.syncDaily()
+    expect(onSent).toHaveBeenCalledTimes(2)
+    await sync.syncDaily() // nothing left to send
+    expect(onSent).toHaveBeenCalledTimes(2)
+
+    stop()
+    localStorage.clear()
+    playUpToToday(1)
+    await sync.syncDaily()
+    expect(onSent).toHaveBeenCalledTimes(2)
+  })
+})
+
 describe('retrying a failed upload', () => {
   const calls = async (ms: number, n: number) => {
     await vi.advanceTimersByTimeAsync(ms)
@@ -294,6 +396,13 @@ describe('retrying a failed upload', () => {
     await calls(5_000, 2)
     expect(onStreak.mock.calls).toEqual([[6]])
     await calls(600_000, 2)
+  })
+
+  it("tries a guest's run again too", async () => {
+    session = null
+    await sync.syncDaily()
+    await calls(5_000, 2)
+    await calls(30_000, 3)
   })
 
   it('sends nothing more once something else has sent the run', async () => {
@@ -333,7 +442,7 @@ describe('who owns the run just finished', () => {
   }
 
   // [history, player, days back to it, account, unclaimed, streak, priorStreak
-  // sent (null: no request, for a guest; 0: sent without one)]
+  // sent (null: a guest's, sent for the leaderboard only; 0: sent without one)]
   it.each([
     ['a guest\'s', null, 1, undefined, 4, 4, null],
     ['a guest\'s', 'a', 1, 'a', 4, 4, 3],
@@ -361,8 +470,10 @@ describe('who owns the run just finished', () => {
 
     const stored = getDailyChallengeStorage()
     expect([stored.account, stored.unclaimed, stored.streak]).toEqual([account, unclaimed, streak])
-    if (prior === null) expect(fetchMock).not.toHaveBeenCalled()
-    else expect(sentBody().priorStreak ?? 0).toBe(prior)
+    expect(sentToken()).toBe(player ? `Bearer jwt-${player}` : undefined)
+    expect(sentBody().priorStreak ?? 0).toBe(prior ?? 0)
+    // An id the server would take for a guest only ever goes with a guest's run.
+    expect('guestId' in sentBody()).toBe(prior === null)
   })
 })
 

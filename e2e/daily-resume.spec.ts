@@ -60,7 +60,10 @@ async function playIntoRoundTwo(page: Page) {
 async function resumeRoundTwo(page: Page, plan: RoundPlan[], first: number) {
   await expect(resumeButton(page)).toContainText('Round 2 of 5')
   // Time spent away costs nothing.
-  await page.clock.runFor(60_000)
+  // Skipped, not played: the old round's zoom is still running behind the menu,
+  // and drawing a minute of it keeps the browser busy for seconds afterwards.
+  await page.clock.fastForward(59_000)
+  await page.clock.runFor(1000)
   await holdFrames(page)
   await resumeButton(page).click()
 

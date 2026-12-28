@@ -20,7 +20,7 @@ Satellite-zoom geography guessing game. Players watch a satellite view zoom out 
 | `npm run build:api` | Bundle `/api/submit-daily` from `functions-src/` via `scripts/build-api.mjs` |
 | `npm run lint` | Run oxlint |
 | `npm test` | Unit tests (vitest, `tests/`): scoring, Daily picks, dates/storage, geo, autocomplete, dataset invariants, the submit-daily handler |
-| `npm run test:e2e` | Browser tests (Playwright, `e2e/`): a full game in all 5 modes on a fake clock, with Mapbox stubbed and Supabase off, plus Daily resume, map loading, phone layout and account tests |
+| `npm run test:e2e` | Browser tests (Playwright, `e2e/`): a full game in all 5 modes on a fake clock, with Mapbox stubbed and Supabase off, plus Daily resume, map loading, phone layout, account and leaderboard tests |
 
 ## Env vars
 
@@ -61,12 +61,16 @@ Five modes: Daily Challenge, US Cities, Global Cities, Islands, Airports.
 
 A guest's streak arrives as `priorStreak` and goes to the RPC as `p_prior_streak`, which is honoured only while the account has never recorded a Daily (once per account). It can't be verified, so it's capped at the days that have existed. If the database doesn't have the parameter yet, the handler answers 503 `migration_pending` rather than use up an account's first Daily without it.
 
-**Who owns a run and its streak** (`utils/dailyChallengeStorage.ts`): anything credited to an account is that account's (`account`); days played signed out and not yet credited (`unclaimed`) go to the next account that signs in; anything a signed-in player finishes is theirs, even if the upload fails. `synced` marks a run the server has. `lib/submitDaily.ts` does the sending: `syncDaily` applies these rules (with retries), and `watchDailySync` calls it on sign-in, reconnect and return to the tab.
+Guests submit too, for the leaderboard only: no token, just a `guestId`. That goes to `guest_daily_results` through `submit_guest_daily_run`, with no streak. The id is random and lasts one day (`utils/guestId.ts`); it's the only proof a row is theirs, so nothing may return it. When the run later goes to an account, the same id goes with it and the guest's row is deleted, or the player would be listed twice.
+
+**Who owns a run and its streak** (`utils/dailyChallengeStorage.ts`): anything credited to an account is that account's (`account`); days played signed out and not yet credited (`unclaimed`) go to the next account that signs in; anything a signed-in player finishes is theirs, even if the upload fails. `synced` marks a run the server has for an account; `sentAsGuest` one it has as a guest's, which can still go to an account. `lib/submitDaily.ts` does the sending: `syncDaily` applies these rules (with retries), and `watchDailySync` calls it on sign-in, reconnect and return to the tab.
 
 ### Supabase
-Schema, RLS policies, and leaderboard/submit functions live in `supabase/migrations/`. Leaderboard functions are security-definer and expose only display name + score — never email or raw round data.
+Schema, RLS policies, and leaderboard/submit functions live in `supabase/migrations/`.
 
-Supabase grants EXECUTE on every new `public` function to `anon` and `authenticated`, so it's callable via `/rest/v1/rpc/<name>` with the browser key. For any new `security definer` function that isn't meant to be a public API (trigger functions, service-role-only RPCs), add `revoke execute on function … from public, anon, authenticated;` in the same migration (see `submit_daily_run`, and `20261019000000_lock_down_security_definer_functions.sql`). The leaderboard RPCs are currently locked down too: no UI calls them yet, and `display_name` defaults to the email prefix with no way to change it. Re-grant them when a leaderboard UI ships.
+**Daily leaderboard**: `daily_leaderboard(p_date_key, p_guest_id)` returns the top 10 plus the caller's own row: place, score and one letter (the first of the email, null for a guest). Never return a name, email, user id or guest id from it, or answer for days before yesterday (anyone could list every day a letter has played). It's the one security-definer function meant to be public, so Supabase's Security Advisor lists it. `components/DailyLeaderboard.tsx` shows it on the Daily's game-over screen and recap only, and loads it again when a run has just been sent (`onDailySent`).
+
+Supabase grants EXECUTE on every new `public` function to `anon` and `authenticated`, so it's callable via `/rest/v1/rpc/<name>` with the browser key. For any new `security definer` function that isn't meant to be a public API (trigger functions, service-role-only RPCs), add `revoke execute on function … from public, anon, authenticated;` in the same migration (see `submit_daily_run`, and `20261019000000_lock_down_security_definer_functions.sql`). `streak_leaderboard` is locked down too: no UI calls it, and it returns `display_name`, which defaults to the email prefix with no way to change it. Don't re-grant it as it is.
 
 ### Content datasets
 - US Cities and Global Cities: all 151 cities live in `src/Cities_v2.json` (each with several candidate start points). US has 69 (16 easy / 30 medium / 23 hard); Global has 82 (20 easy / 20 medium / 42 hard). `src/data/*.ts` hold the autocomplete lists + coordinates, not the tiers.
@@ -87,6 +91,6 @@ Markdown-based Tips & Tricks at `/blog` — frontmatter + `marked`, same content
 - README.md has a "Version history" section (most-recent-first dated changelog). Check it before assuming something is not done. Update it the same way after finishing new work.
 - Magic-link sign-in requires both the production URL and `http://localhost:5173/**` registered under Supabase → Authentication → URL Configuration.
 - Run `npm run lint`, `npm test` and `npm run test:e2e` before pushing. In cloud sessions, set `PW_CHROMIUM_PATH=/opt/pw-browsers/chromium` for the e2e run; locally, `npx playwright install chromium` once.
-- The e2e run starts two dev servers: Supabase off on `E2E_PORT` (default 5179), and on the next port one pointing at a made-up project, used by `e2e/accounts.spec.ts` with all requests stubbed. Set `E2E_PORT` to run two suites on one machine.
+- The e2e run starts two dev servers: Supabase off on `E2E_PORT` (default 5179), and on the next port one pointing at a made-up project, used by `e2e/accounts.spec.ts` and `e2e/leaderboard.spec.ts` with all requests stubbed (`e2e/supabase.ts`). Set `E2E_PORT` to run two suites on one machine.
 - `tests/__golden__/` holds golden files: the Daily picks for every date to mid-2027, and autocomplete results for fixed queries. A failure there means a change altered which cities a day draws (which also changes server scoring) or how autocomplete ranks. Only regenerate with `npx vitest run -u` when that change is intended.
 - The e2e tests find elements by `data-testid` (`timer-fill`, `direction-hint`, `wrong-guesses`), and by the map container's `data-state` (`idle`/`waiting`/`running`/`stalled`). Keep those attributes when refactoring.

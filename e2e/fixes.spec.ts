@@ -139,7 +139,7 @@ test("V-1 / APP-5: on a small phone the × doesn't cover the round counter and t
     await roundResult(page)
     await nextRound(page)
   }
-  const card = (await page.getByText('Game Over').locator('xpath=ancestor::div[contains(@style,"border-radius: 20px")][1]').boundingBox())!
+  const card = (await page.locator('.results-card', { hasText: 'Game Over' }).boundingBox())!
   expect(card.x).toBeGreaterThanOrEqual(0)
   expect(card.x + card.width).toBeLessThanOrEqual(360)
 })

@@ -34,10 +34,9 @@ export function ScoreBreakdown({ rows, showDifficulty, showMultiplier, scoreMinW
         const cfg = DIFFICULTY_CONFIG[row.difficulty]
         const multiplier = DIFFICULTY_SCORE_MULTIPLIER[row.difficulty]
         return (
-          <div key={row.key} style={{
+          <div key={row.key} className="score-row" style={{
             display: 'flex',
             alignItems: 'center',
-            gap: '0.75rem',
             padding: '0.4rem 0',
             borderBottom: i < rows.length - 1 ? '1px solid rgba(255,255,255,0.07)' : 'none',
           }}>

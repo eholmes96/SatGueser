@@ -1,112 +1,15 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
-import { guess, nextRound, startRun, waitForRoundStart, type RoundPlan } from './harness'
+import { startRun, waitForRoundStart } from './harness'
+import {
+  SUPABASE_BASE_URL, TODAY, YESTERDAY, finishDaily, history, seed, sessionOf, signInByLink, stored, stubSubmit,
+  stubSupabase, tokenOf,
+} from './supabase'
 
 // What a signed-in player sees: the guest streak carrying over, Daily uploads,
-// failed sign-in links, Stats errors and the account button. These run on the
-// second dev server (see playwright.config.ts), which has Supabase configured
-// with a made-up project. Nothing reaches the network: every request to it and
-// to /api/submit-daily is answered here.
+// failed sign-in links, Stats errors and the account button. The leaderboard has
+// its own file.
 
-test.use({ baseURL: `http://localhost:${Number(process.env.E2E_PORT ?? 5179) + 1}` })
-
-const STORAGE_KEY = 'satgueser.dailyChallenge.v1'
-// The fake clock starts on this day (see START in the harness).
-const TODAY = '2026-11-17'
-const YESTERDAY = '2026-11-16'
-// Far enough past both the fake clock and the real one.
-const EXPIRES_AT = Date.parse('2030-01-01T00:00:00Z') / 1000
-
-const userOf = (id: string) => ({ id, email: `${id}@example.com`, aud: 'authenticated', role: 'authenticated' })
-
-function tokenOf(id: string) {
-  const part = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url')
-  return `${part({ alg: 'HS256', typ: 'JWT' })}.${part({ sub: id, exp: EXPIRES_AT })}.sig`
-}
-
-const sessionOf = (id: string) => ({
-  access_token: tokenOf(id),
-  refresh_token: 'refresh',
-  token_type: 'bearer',
-  expires_in: 86400,
-  expires_at: EXPIRES_AT,
-  user: userOf(id),
-})
-
-// A finished Daily already on this device.
-const history = (dateKey: string, streak: number, extra: { account?: string; synced?: boolean; unclaimed?: number } = {}) => ({
-  version: 1,
-  streak,
-  ...(extra.account && { account: extra.account }),
-  ...(extra.unclaimed !== undefined && { unclaimed: extra.unclaimed }),
-  lastCompleted: {
-    dateKey,
-    totalScore: 500,
-    rounds: Array.from({ length: 5 }, (_, i) => ({ cityName: `c${i}`, displayName: `City ${i}`, difficulty: 'easy', score: 100, elapsedSeconds: 1 })),
-    ...(extra.synced && { synced: true }),
-  },
-})
-
-// Puts a session and/or Daily history in localStorage before the app first
-// loads. Only once per tab, so a reload keeps what the app has since written.
-async function seed(page: Page, { user, daily }: { user?: string; daily?: object }) {
-  const entries: Record<string, string> = {}
-  if (user) entries['sb-fakeproj-auth-token'] = JSON.stringify(sessionOf(user))
-  if (daily) entries[STORAGE_KEY] = JSON.stringify(daily)
-  await page.addInitScript(items => {
-    if (sessionStorage.getItem('seeded')) return
-    sessionStorage.setItem('seeded', '1')
-    for (const [k, v] of Object.entries(items)) localStorage.setItem(k, v)
-  }, entries)
-}
-
-const json = (body: unknown, status = 200) => ({
-  status,
-  contentType: 'application/json',
-  headers: { 'access-control-allow-origin': '*' },
-  body: JSON.stringify(body),
-})
-
-// The Supabase project. `tables` overrides what a table read returns.
-async function stubSupabase(page: Page, { user = 'user-a', tables = {} as Record<string, () => { status?: number; body: unknown }> } = {}) {
-  await page.route(/fakeproj\.supabase\.co/, route => {
-    const { pathname } = new URL(route.request().url())
-    if (pathname === '/auth/v1/user') return route.fulfill(json(userOf(user)))
-    const table = tables[pathname.replace('/rest/v1/', '')]?.()
-    return route.fulfill(json(table?.body ?? [], table?.status))
-  })
-}
-
-interface Upload { token: string; body: { dateKey: string; priorStreak?: number; rounds: { cityName: string }[] } }
-
-// Stands in for /api/submit-daily on an account with no Daily recorded yet,
-// whose streak is therefore whatever it carries over plus this run. While
-// `server.down` the request fails as it would with no connection; `server.hold`
-// keeps it unanswered until that resolves.
-async function stubSubmit(page: Page) {
-  const uploads: Upload[] = []
-  const server: { down: boolean; hold?: Promise<void> } = { down: false }
-  await page.route('**/api/submit-daily', async route => {
-    const body = route.request().postDataJSON() as Upload['body']
-    uploads.push({ token: route.request().headers().authorization ?? '', body })
-    await server.hold
-    if (server.down) return route.abort('internetdisconnected')
-    const streak = (body.priorStreak ?? 0) + 1
-    return route.fulfill(json({ totalScore: 100, currentStreak: streak, bestStreak: streak }))
-  })
-  return { uploads, server }
-}
-
-const stored = (page: Page) => page.evaluate(key => JSON.parse(localStorage.getItem(key)!), STORAGE_KEY)
-
-// Guesses all five rounds of a run started with startRun(page, 'daily').
-async function finishDaily(page: Page, plan: RoundPlan[]) {
-  for (const round of plan) {
-    await waitForRoundStart(page)
-    await guess(page, round.typed, round.displayName)
-    await nextRound(page)
-  }
-  await expect(page.getByText('Daily Challenge Complete')).toBeVisible()
-}
+test.use({ baseURL: SUPABASE_BASE_URL })
 
 test('a guest streak is carried into the account on its first signed-in Daily', async ({ page }) => {
   await seed(page, { user: 'user-a', daily: history(YESTERDAY, 12) })
@@ -125,10 +28,13 @@ test('a guest streak is carried into the account on its first signed-in Daily', 
 test('a Daily finished as a guest is uploaded once, after signing in', async ({ page }) => {
   await seed(page, { daily: history(YESTERDAY, 3) })
   await stubSupabase(page)
-  const { uploads } = await stubSubmit(page)
+  const { uploads, guestUploads } = await stubSubmit(page)
   const { plan } = await startRun(page, 'daily')
   await finishDaily(page, plan)
   await expect(page.getByText('4-day streak')).toBeVisible()
+  // Until then it's only on the leaderboard, as a guest's.
+  await expect.poll(() => guestUploads.length).toBe(1)
+  expect(guestUploads[0].body).not.toHaveProperty('priorStreak')
   expect(uploads).toHaveLength(0)
 
   // The emailed link: a fresh page load with the tokens in the hash.
@@ -214,14 +120,6 @@ test("a second account's failed upload is retried, still without the first accou
   expect(uploads[1].body).not.toHaveProperty('priorStreak')
   await expect.poll(async () => (await stored(page)).lastCompleted.synced).toBe(true)
 })
-
-// Loads the game and follows the emailed link to sign in.
-async function signInByLink(page: Page, user: string) {
-  await page.goto('about:blank')
-  await page.goto(`/#access_token=${tokenOf(user)}&refresh_token=refresh&expires_in=86400&token_type=bearer&type=magiclink`)
-  await page.clock.resume()
-  await expect(page.getByRole('button', { name: 'Account' })).toBeVisible()
-}
 
 test("a run finished signed out on someone else's device goes to the next sign-in, without their streak", async ({ page }) => {
   await seed(page, { daily: history(YESTERDAY, 6, { account: 'user-a', synced: true, unclaimed: 0 }) })

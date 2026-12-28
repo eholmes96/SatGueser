@@ -91,6 +91,8 @@ for (const { key, tab } of MODES) {
     await page.getByRole('button', { name: 'Back to Menu' }).click()
     await page.getByRole('button', { name: 'Daily Challenge', exact: true }).click()
     await expect(page.getByText("Today's Challenge")).toBeVisible()
+    // The leaderboard needs a backend, which is off here.
+    await expect(page.getByRole('region', { name: 'Leaderboard' })).toHaveCount(0)
     await expect(page.getByTestId('wrong-guesses')).toHaveText(WRONG.map(n => (n === 0 ? '0' : `-${n}`)))
   })
 
