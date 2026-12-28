@@ -15,22 +15,11 @@ interface DailyRecapCardProps {
 // and per-round row styling (see App.tsx's gameOver overlay).
 export function DailyRecapCard({ record, streak, onCopy, copied, copyFailed }: DailyRecapCardProps) {
   return (
-    <div style={{
+    <div className="results-card" style={{
       background: 'rgba(10,10,10,0.85)',
       backdropFilter: 'blur(10px)',
       WebkitBackdropFilter: 'blur(10px)',
-      borderRadius: 20,
-      padding: '2rem 2.5rem',
-      display: 'flex',
-      flexDirection: 'column',
       alignItems: 'center',
-      gap: '1rem',
-      // Content-box sizing, as before: at least 340px of content on desktop,
-      // capped on phones so content + 2 × 2.5rem padding stays inside a 1rem
-      // screen margin.
-      minWidth: 'min(340px, calc(100vw - 7rem))',
-      maxWidth: 'calc(100vw - 7rem)',
-      flex: '0 0 auto',
     }}>
       <h2 style={{ margin: 0, fontSize: '1.5rem', fontWeight: 700, color: '#fff' }}>
         Today's Challenge

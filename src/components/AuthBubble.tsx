@@ -267,7 +267,8 @@ export function AuthBubble({ onNavigate, gameActive = false }: { onNavigate: (pa
               <form onSubmit={sendMagicLink}>
                 <h2 style={{ margin: 0, fontSize: '1.1rem', color: '#f5f5f5' }}>Save your streak</h2>
                 <p style={{ margin: '0.4rem 0 1rem', fontSize: '0.85rem', color: '#9ca3af', lineHeight: 1.4 }}>
-                  Sign in to appear on the leaderboard and keep your streak across devices.
+                  Sign in to keep your streak across devices. On the leaderboard, other players only
+                  see the first letter of your email.
                 </p>
                 <input
                   ref={emailInputRef}

@@ -18,8 +18,11 @@ export interface DailyChallengeRecord {
   dateKey: string
   totalScore: number
   rounds: DailyRoundResult[]
-  // The server has this run.
+  // The server has this run, as an account's.
   synced?: boolean
+  // The server has it as a guest's, for the leaderboard only. It still goes to
+  // the next account that signs in.
+  sentAsGuest?: boolean
 }
 
 export interface DailyChallengeStorage {
@@ -66,6 +69,7 @@ function dropJunkSyncFields(storage: DailyChallengeStorage): DailyChallengeStora
   if (unclaimed !== undefined && !(Number.isInteger(unclaimed) && unclaimed >= 0)) delete storage.unclaimed
   const last = storage.lastCompleted
   if (last?.synced !== undefined && typeof last.synced !== 'boolean') delete last.synced
+  if (last?.sentAsGuest !== undefined && typeof last.sentAsGuest !== 'boolean') delete last.sentAsGuest
   return storage
 }
 
@@ -113,6 +117,13 @@ export function markDailySynced(dateKey: string, userId: string, streak: number)
     streak: Number.isInteger(streak) && streak >= 1 ? streak : storage.streak,
     ...(last?.dateKey === dateKey && { lastCompleted: { ...last, synced: true } }),
   })
+}
+
+// Records that dateKey's run is on the leaderboard as a guest's.
+export function markSentAsGuest(dateKey: string): void {
+  const storage = getDailyChallengeStorage()
+  const last = storage.lastCompleted
+  if (last?.dateKey === dateKey) setDailyChallengeStorage({ ...storage, lastCompleted: { ...last, sentAsGuest: true } })
 }
 
 // Settles who the run just finished belongs to, given who is signed in (null for

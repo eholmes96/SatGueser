@@ -21,9 +21,11 @@ Watch a satellite view slowly zoom out from a city, island, or airport, and race
 
 Optional — the game is fully playable as a guest, with progress and streaks stored in `localStorage`. Sign in with a passwordless email magic link (the account bubble in the bottom-right corner; during a game on a phone it moves to the top-right) to:
 
-- **Get on the leaderboards** — your daily scores and streaks are recorded to a daily top-scores board and an all-time streak board, implemented as security-definer database functions that return only a display name and score (never email or raw round data). Public EXECUTE on them has been revoked (migration `20261019000000_lock_down_security_definer_functions.sql`) until a leaderboard UI ships, so nothing exposes them yet; for now the Stats page shows your own history.
+- **Put your letter on the Daily leaderboard** — see below. Guests are on it too, as a "?".
 - **Keep your streak across devices** — once you're signed in, streaks become server-authoritative. A streak you built as a guest carries over once, with the first Daily your account records, and if you finished today's Daily before signing in, it's sent to your account when you do.
 - **See your Stats** — open the account menu → **Stats** for a Daily score-over-time line chart and per-difficulty Games/Best/Avg cards for US Cities, Global, Islands, and Airports (including Extreme). Press **Esc** or the × in the top left to close it.
+
+**The Daily leaderboard** is shown with your Daily Challenge results: when you finish, and when you come back to them the same day. It lists that day's top 10, plus your own place if it's further down. Players are only an icon, the first letter of their email or "?" for a guest. Besides scores, that letter is all the database gives out: never a name, an email or an id, and nothing for days before yesterday. A guest's score is sent under a random id that the browser makes up for that one day. If they sign in later that day, their "?" is replaced by their letter. The all-time streak board exists in the database but isn't used, and is locked.
 
 Daily Challenge submissions go through a Vercel serverless function (`/api/submit-daily`) that re-derives the score from the day's deterministic city set and writes it with the Supabase service role — so a daily score can't be faked from the browser. US, Global, Islands, and Airports games draw random places (not comparable across players), so they're recorded as personal history under row-level security rather than a leaderboard. The database schema, RLS policies, and leaderboard functions live in `supabase/migrations/`.
 
@@ -77,6 +79,15 @@ The `/api/submit-daily` function is pre-bundled from `functions-src/` into a sel
 ## Version history
 
 No formal releases/tags yet — this is a running log of notable changes, most recent first.
+
+**2026-12-28 — A leaderboard for the Daily Challenge**
+
+> **Before merging to production:** run `supabase/migrations/20261228000000_daily_leaderboard_with_guests.sql` in Supabase. Until it's run, results show "Couldn't load the leaderboard." and guests' scores aren't recorded.
+
+- Your Daily results now show the day's top 10 beside them (below them on a phone), and your own place if it's further down. Equal scores share a place.
+- Players appear only as an icon: the first letter of their email, or "?" if they're not signed in. The database function that used to return display names (which default to the part of the email before the @) is gone.
+- Guests' Daily scores are now sent to the server, which works out the score itself, as it does for accounts. They're kept separately, under a random id that lasts one day. Signing in later the same day swaps the "?" for your letter. Someone could still play again as a new guest, for example in a private window, now knowing the answers.
+- On phones the results card is a little tighter. The round scores used to run past its edge, and the top of the leaderboard now shows without scrolling.
 
 **2026-12-25 — Much smoother on slow connections**
 - The satellite picture is made of square tiles, and on a slow connection the zoom used to outrun them, leaving blank squares. Measured with real map images on a laptop-sized screen, during the first 12 seconds of a round: at 1.5 Mbps about 21% of the picture was blank, and at 0.7 Mbps about 53%. Now both are at or near zero.

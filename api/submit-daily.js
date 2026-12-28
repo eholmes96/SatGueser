@@ -3672,6 +3672,7 @@ function buildDailyChallengeCities(allCities2, dateKey) {
 var allCities = Cities_v2_default;
 var SUPABASE_URL = process.env.SUPABASE_URL ?? process.env.VITE_SUPABASE_URL;
 var SUPABASE_SECRET_KEY = process.env.SUPABASE_SECRET_KEY;
+var UUID_RE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 async function handler(req, res) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
@@ -3695,17 +3696,21 @@ async function handler(req, res) {
   }
   const authHeader = req.headers.authorization ?? "";
   const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : "";
-  if (!token) {
+  const guestId = typeof body?.guestId === "string" && UUID_RE.test(body.guestId) ? body.guestId : null;
+  if (!token && !guestId) {
     return res.status(401).json({ error: "Missing bearer token" });
   }
   const admin = createClient(SUPABASE_URL, SUPABASE_SECRET_KEY, {
     auth: { persistSession: false, autoRefreshToken: false }
   });
-  const { data: userData, error: userError } = await admin.auth.getUser(token);
-  if (userError || !userData.user) {
-    return res.status(401).json({ error: "Invalid session" });
+  let userId = null;
+  if (token) {
+    const { data: userData, error: userError } = await admin.auth.getUser(token);
+    if (userError || !userData.user) {
+      return res.status(401).json({ error: "Invalid session" });
+    }
+    userId = userData.user.id;
   }
-  const userId = userData.user.id;
   if (rounds.every((r) => typeof r?.cityName === "string")) {
     const mismatch = cities.findIndex((c, i) => rounds[i].cityName !== c.name);
     if (mismatch !== -1) {
@@ -3722,6 +3727,19 @@ async function handler(req, res) {
     return { difficulty: city.difficulty, elapsedSeconds: elapsed, wrongGuesses, score };
   });
   const totalScore = verifiedRounds.reduce((sum, r) => sum + r.score, 0);
+  if (!userId) {
+    const { error: error2 } = await admin.rpc("submit_guest_daily_run", {
+      p_guest_id: guestId,
+      p_date_key: dateKey,
+      p_total_score: totalScore,
+      p_rounds: verifiedRounds
+    });
+    if (error2) {
+      console.error("submit-daily: submit_guest_daily_run failed", error2);
+      return res.status(500).json({ error: "Failed to record submission" });
+    }
+    return res.status(200).json({ totalScore, rounds: verifiedRounds, currentStreak: 0, bestStreak: 0 });
+  }
   const rawPrior = body?.priorStreak;
   const priorStreak = typeof rawPrior === "number" && Number.isInteger(rawPrior) && rawPrior > 0 ? Math.min(rawPrior, daysBetween(DAILY_CHALLENGE_EPOCH_DATE_KEY, dateKey)) : 0;
   const run = {
@@ -3746,6 +3764,10 @@ async function handler(req, res) {
   if (error) {
     console.error("submit-daily: submit_daily_run failed", error);
     return res.status(500).json({ error: "Failed to record submission" });
+  }
+  if (guestId) {
+    const { error: guestError } = await admin.from("guest_daily_results").delete().eq("guest_id", guestId).eq("date_key", dateKey);
+    if (guestError) console.error("submit-daily: could not remove the guest row", guestError);
   }
   const streak = Array.isArray(data) ? data[0] : data;
   return res.status(200).json({

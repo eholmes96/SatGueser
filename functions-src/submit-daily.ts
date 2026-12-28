@@ -31,6 +31,10 @@ import { acceptedDailyDateKeys, daysBetween } from '../src/utils/easternDate'
 // could still submit elapsedSeconds=0. That's the inherent ceiling for a
 // client-authoritative-answer game; everything short of it is enforced here.
 //
+// Guests submit too, for the leaderboard: no session, but a random id their
+// browser made up for the day (guestId). Their scores are worked out the same
+// way and kept in their own table, with no account or streak involved.
+//
 // The one other number taken from the client is priorStreak (Dailies finished
 // as a guest before signing in). Nothing can verify it, so it's capped at the
 // number of days that have existed, and the database only honours it for an
@@ -40,6 +44,8 @@ const allCities = citiesV2Json as CityWithPoints[]
 
 const SUPABASE_URL = process.env.SUPABASE_URL ?? process.env.VITE_SUPABASE_URL
 const SUPABASE_SECRET_KEY = process.env.SUPABASE_SECRET_KEY
+
+const UUID_RE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 
 // The slice of Vercel's Node request/response helpers this handler uses.
 // Declared locally rather than importing the types from @vercel/node, which
@@ -59,6 +65,9 @@ interface SubmitBody {
   rounds: { elapsedSeconds: number; wrongGuesses?: number; cityName?: string }[]
   // Consecutive Dailies finished as a guest immediately before this one.
   priorStreak?: number
+  // Without a session: who this guest is on the day's leaderboard. With one: the
+  // id this browser may already have sent the same run under, before signing in.
+  guestId?: string
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
@@ -95,9 +104,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   // --- Authenticate the caller from their Supabase JWT ---------------------
+  // No token at all is a guest, if they say which one. A token that turns out to
+  // be bad is still refused, never treated as a guest.
   const authHeader = req.headers.authorization ?? ''
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : ''
-  if (!token) {
+  const guestId = typeof body?.guestId === 'string' && UUID_RE.test(body.guestId) ? body.guestId : null
+  if (!token && !guestId) {
     return res.status(401).json({ error: 'Missing bearer token' })
   }
 
@@ -105,11 +117,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     auth: { persistSession: false, autoRefreshToken: false },
   })
 
-  const { data: userData, error: userError } = await admin.auth.getUser(token)
-  if (userError || !userData.user) {
-    return res.status(401).json({ error: 'Invalid session' })
+  let userId: string | null = null
+  if (token) {
+    const { data: userData, error: userError } = await admin.auth.getUser(token)
+    if (userError || !userData.user) {
+      return res.status(401).json({ error: 'Invalid session' })
+    }
+    userId = userData.user.id
   }
-  const userId = userData.user.id
 
   // --- Reject a client that played a different city set --------------------
   // A tab opened before a deploy that edited Cities_v2.json holds an older
@@ -147,6 +162,22 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   })
 
   const totalScore = verifiedRounds.reduce((sum, r) => sum + r.score, 0)
+
+  // --- A guest: a leaderboard row and nothing else --------------------------
+  if (!userId) {
+    const { error } = await admin.rpc('submit_guest_daily_run', {
+      p_guest_id: guestId,
+      p_date_key: dateKey,
+      p_total_score: totalScore,
+      p_rounds: verifiedRounds,
+    })
+    if (error) {
+      console.error('submit-daily: submit_guest_daily_run failed', error)
+      return res.status(500).json({ error: 'Failed to record submission' })
+    }
+    // A guest's streak is kept by their browser, not here.
+    return res.status(200).json({ totalScore, rounds: verifiedRounds, currentStreak: 0, bestStreak: 0 })
+  }
 
   // --- Persist atomically (insert + streak) via the service-role RPC -------
   const rawPrior = body?.priorStreak
@@ -189,6 +220,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (error) {
     console.error('submit-daily: submit_daily_run failed', error)
     return res.status(500).json({ error: 'Failed to record submission' })
+  }
+
+  // The run is the account's now, so the row it had on the leaderboard as a
+  // guest's goes, or the player would be listed twice. Not worth failing a
+  // recorded Daily over.
+  if (guestId) {
+    const { error: guestError } = await admin
+      .from('guest_daily_results')
+      .delete()
+      .eq('guest_id', guestId)
+      .eq('date_key', dateKey)
+    if (guestError) console.error('submit-daily: could not remove the guest row', guestError)
   }
 
   // The RPC returns a single row: the user's authoritative streak after this run.

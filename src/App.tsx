@@ -6,6 +6,7 @@ import type { SuggestionPool } from './utils/suggestionMatching'
 import { MapReveal } from './components/MapReveal'
 import { CityGuessInput } from './components/CityGuessInput'
 import { DailyRecapCard } from './components/DailyRecapCard'
+import { DailyLeaderboard } from './components/DailyLeaderboard'
 import { ScoreBreakdown } from './components/ScoreBreakdown'
 import { DifficultyBadge } from './components/DifficultyBadge'
 import { secondaryButtonStyle, primaryButtonLargeStyle, primaryButtonCompactStyle, primaryButtonWideStyle } from './components/buttonStyles'
@@ -265,6 +266,9 @@ function App({ onGameActiveChange }: { onGameActiveChange?: (active: boolean) =>
   const gameActive = state.phase === 'playing' || state.phase === 'roundResult'
   useEffect(() => { onGameActiveChange?.(gameActive) }, [gameActive, onGameActiveChange])
 
+  // The menu shows today's results in place of Play once the Daily is done.
+  const showRecap = titleMode === 'difficulty' && selectedMode === 'daily' && dailyStatus.completed && !!dailyStatus.record
+
   const showMap = state.phase === 'playing' || state.phase === 'roundResult' || state.phase === 'gameOver'
   const showTopBar = state.phase === 'playing' || state.phase === 'roundResult'
   const lastScore = state.roundScores[state.roundScores.length - 1]
@@ -372,12 +376,10 @@ function App({ onGameActiveChange }: { onGameActiveChange?: (active: boolean) =>
           transition: 'transform 0.75s ease-in, opacity 0.75s ease-in',
           pointerEvents: titleMode === 'hiding' ? 'none' : 'auto',
         }}>
-          <h1 style={{
+          <h1 className={showRecap ? 'menu-title above-results' : 'menu-title'} style={{
             fontSize: titleMode === 'difficulty' ? '2.5rem' : '5rem',
             fontWeight: 800,
             color: '#fff',
-            margin: 0,
-            marginTop: 'auto',
             flex: '0 0 auto',
             letterSpacing: '-0.03em',
             textShadow: '0 2px 24px rgba(0,0,0,0.6)',
@@ -437,13 +439,16 @@ function App({ onGameActiveChange }: { onGameActiveChange?: (active: boolean) =>
 
               {selectedMode === 'daily' ? (
                 dailyStatus.completed && dailyStatus.record ? (
-                  <DailyRecapCard
-                    record={dailyStatus.record}
-                    streak={dailyStatus.streak}
-                    onCopy={handleCopyResult}
-                    copied={copied}
-                    copyFailed={copyFailed}
-                  />
+                  <div className="daily-results">
+                    <DailyRecapCard
+                      record={dailyStatus.record}
+                      streak={dailyStatus.streak}
+                      onCopy={handleCopyResult}
+                      copied={copied}
+                      copyFailed={copyFailed}
+                    />
+                    <DailyLeaderboard dateKey={dailyStatus.record.dateKey} />
+                  </div>
                 ) : (
                   <button
                     onClick={startDailyChallenge}
@@ -704,8 +709,8 @@ function App({ onGameActiveChange }: { onGameActiveChange?: (active: boolean) =>
 
       {/* Game over overlay */}
       {state.phase === 'gameOver' && (
-        // Scrollable on short screens; the card centres via margin: 'auto'
-        // (flex centring would clip the top of a card taller than the screen).
+        // Scrollable on short screens; the content centres via margin: 'auto'
+        // (flex centring would clip the top of content taller than the screen).
         <div style={{
           position: 'absolute',
           inset: 0,
@@ -713,97 +718,90 @@ function App({ onGameActiveChange }: { onGameActiveChange?: (active: boolean) =>
           overflowY: 'auto',
           background: 'rgba(0,0,0,0.75)',
         }}>
-          <div style={{
-            background: 'rgba(10,10,10,0.9)',
-            backdropFilter: 'blur(10px)',
-            WebkitBackdropFilter: 'blur(10px)',
-            borderRadius: 20,
-            padding: '2rem 2.5rem',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            gap: '1rem',
-            // Content-box sizing, as before: at least 340px of content on
-            // desktop, capped on phones so content + 2 × 2.5rem padding stays
-            // inside a 1rem screen margin.
-            minWidth: 'min(340px, calc(100vw - 7rem))',
-            maxWidth: 'calc(100vw - 7rem)',
-            margin: 'auto',
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-              <h2 style={{ margin: 0, fontSize: '1.5rem', fontWeight: 700, color: '#fff' }}>
-                {state.mode === 'daily' ? 'Daily Challenge Complete' : 'Game Over'}
-              </h2>
-              {state.difficulty && <DifficultyBadge difficulty={state.difficulty} size="md" />}
-            </div>
-
-            {/* New personal best for this mode+difficulty (all modes). */}
-            {isNewHighScore && (
-              <div style={{
-                alignSelf: 'stretch',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '0.5rem',
-                padding: '0.5rem 1rem',
-                borderRadius: 10,
-                background: 'linear-gradient(90deg, rgba(59,130,246,0.22), rgba(37,99,235,0.34))',
-                border: '1px solid rgba(96,165,250,0.6)',
-                color: '#dbeafe',
-                fontWeight: 800,
-                fontSize: 15,
-                letterSpacing: '0.02em',
-              }}>
-                <span style={{ fontSize: 20 }} aria-hidden="true">🏅</span>
-                New High Score!
+          {/* The card, with the leaderboard beside or below it after a Daily. */}
+          <div className={state.mode === 'daily' ? 'daily-results' : undefined} style={state.mode === 'daily' ? undefined : { margin: 'auto' }}>
+            <div className="results-card" style={{
+              background: 'rgba(10,10,10,0.9)',
+              backdropFilter: 'blur(10px)',
+              WebkitBackdropFilter: 'blur(10px)',
+              alignItems: 'center',
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                <h2 style={{ margin: 0, fontSize: '1.5rem', fontWeight: 700, color: '#fff' }}>
+                  {state.mode === 'daily' ? 'Daily Challenge Complete' : 'Game Over'}
+                </h2>
+                {state.difficulty && <DifficultyBadge difficulty={state.difficulty} size="md" />}
               </div>
-            )}
 
-            {/* Per-round breakdown. Daily mixes tiers, so it labels each round's
-                difficulty; other modes are a single tier and omit it. */}
-            <ScoreBreakdown
-              rows={state.cities.map((city, i) => ({
-                key: city.name,
-                displayName: city.displayName,
-                difficulty: city.difficulty,
-                elapsedSeconds: state.roundElapsedTimes[i],
-                wrongGuesses: state.roundWrongGuesses[i] ?? 0,
-                score: state.roundScores[i] ?? 0,
-              }))}
-              showDifficulty={state.mode === 'daily'}
-              showMultiplier
-              scoreMinWidth={state.mode === 'daily' ? 84 : 52}
-            />
+              {/* New personal best for this mode+difficulty (all modes). */}
+              {isNewHighScore && (
+                <div style={{
+                  alignSelf: 'stretch',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '0.5rem',
+                  padding: '0.5rem 1rem',
+                  borderRadius: 10,
+                  background: 'linear-gradient(90deg, rgba(59,130,246,0.22), rgba(37,99,235,0.34))',
+                  border: '1px solid rgba(96,165,250,0.6)',
+                  color: '#dbeafe',
+                  fontWeight: 800,
+                  fontSize: 15,
+                  letterSpacing: '0.02em',
+                }}>
+                  <span style={{ fontSize: 20 }} aria-hidden="true">🏅</span>
+                  New High Score!
+                </div>
+              )}
 
-            {/* Total */}
-            <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.5rem', marginTop: '0.25rem' }}>
-              <span style={{ color: '#888', fontSize: 13 }}>Total</span>
-              <span style={{ color: '#fff', fontSize: '2rem', fontWeight: 800, letterSpacing: '-0.02em' }}>
-                {state.totalScore}
-              </span>
-              <span style={{ color: '#888', fontSize: 13 }}>pts</span>
-            </div>
+              {/* Per-round breakdown. Daily mixes tiers, so it labels each round's
+                  difficulty; other modes are a single tier and omit it. */}
+              <ScoreBreakdown
+                rows={state.cities.map((city, i) => ({
+                  key: city.name,
+                  displayName: city.displayName,
+                  difficulty: city.difficulty,
+                  elapsedSeconds: state.roundElapsedTimes[i],
+                  wrongGuesses: state.roundWrongGuesses[i] ?? 0,
+                  score: state.roundScores[i] ?? 0,
+                }))}
+                showDifficulty={state.mode === 'daily'}
+                showMultiplier
+                scoreMinWidth={state.mode === 'daily' ? 84 : 52}
+              />
 
-            {state.mode === 'daily' && dailyStatus.streak > 1 && (
-              <p style={{ margin: 0, fontSize: 14, fontWeight: 600, color: '#f59e0b' }}>
-                🔥 {dailyStatus.streak}-day streak
-              </p>
-            )}
-
-            {state.mode === 'daily' ? (
-              <div style={{ display: 'flex', gap: '0.75rem' }}>
-                <button onClick={handleCopyResult} style={secondaryButtonStyle}>
-                  {copied ? 'Copied!' : copyFailed ? "Couldn't copy" : 'Copy Result'}
-                </button>
-                <button onClick={startGame} style={primaryButtonCompactStyle}>
-                  Back to Menu
-                </button>
+              {/* Total */}
+              <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.5rem', marginTop: '0.25rem' }}>
+                <span style={{ color: '#888', fontSize: 13 }}>Total</span>
+                <span style={{ color: '#fff', fontSize: '2rem', fontWeight: 800, letterSpacing: '-0.02em' }}>
+                  {state.totalScore}
+                </span>
+                <span style={{ color: '#888', fontSize: 13 }}>pts</span>
               </div>
-            ) : (
-              <button onClick={startGame} style={primaryButtonWideStyle}>
-                Play Again
-              </button>
-            )}
+
+              {state.mode === 'daily' && dailyStatus.streak > 1 && (
+                <p style={{ margin: 0, fontSize: 14, fontWeight: 600, color: '#f59e0b' }}>
+                  🔥 {dailyStatus.streak}-day streak
+                </p>
+              )}
+
+              {state.mode === 'daily' ? (
+                <div style={{ display: 'flex', gap: '0.75rem' }}>
+                  <button onClick={handleCopyResult} style={secondaryButtonStyle}>
+                    {copied ? 'Copied!' : copyFailed ? "Couldn't copy" : 'Copy Result'}
+                  </button>
+                  <button onClick={startGame} style={primaryButtonCompactStyle}>
+                    Back to Menu
+                  </button>
+                </div>
+              ) : (
+                <button onClick={startGame} style={primaryButtonWideStyle}>
+                  Play Again
+                </button>
+              )}
+            </div>
+            {state.mode === 'daily' && state.dailyDateKey && <DailyLeaderboard dateKey={state.dailyDateKey} />}
           </div>
         </div>
       )}
