@@ -1,8 +1,9 @@
-import { useEffect } from 'react'
+import { usePageHead } from '../hooks/usePageHead'
+import { followLink } from '../hooks/useRoute'
 import { ACCENT, formatDate, posts } from './posts'
 
 export function BlogIndexPage({ onNavigate }: { onNavigate: (path: string) => void }) {
-  useEffect(() => { document.title = 'Tips & Tricks — SatGueser' }, [])
+  usePageHead('Tips & Tricks — SatGueser', 'How to spot places from satellite imagery, one clue at a time.', '/blog')
 
   return (
     <div style={{
@@ -14,15 +15,17 @@ export function BlogIndexPage({ onNavigate }: { onNavigate: (path: string) => vo
       overflowY: 'auto',
     }}>
       <div style={{ maxWidth: 680, margin: '0 auto', padding: '3rem 1.25rem 4rem' }}>
-        <button
-          onClick={() => onNavigate('/')}
+        <a
+          href="/"
+          onClick={followLink(onNavigate)}
           style={{
+            display: 'inline-block', textDecoration: 'none',
             background: 'none', border: 'none', color: '#9ca3af', cursor: 'pointer',
             fontSize: '0.85rem', padding: 0, marginBottom: '1.5rem',
           }}
         >
           ← Back to game
-        </button>
+        </a>
 
         <h1 style={{ margin: '0 0 0.4rem', fontSize: '1.9rem', fontWeight: 800 }}>Tips &amp; Tricks</h1>
         <p style={{ margin: '0 0 2.5rem', color: '#9ca3af', fontSize: '0.95rem' }}>
@@ -35,10 +38,12 @@ export function BlogIndexPage({ onNavigate }: { onNavigate: (path: string) => vo
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.75rem' }}>
           {posts.map(post => (
-            <button
+            <a
               key={post.slug}
-              onClick={() => onNavigate(`/blog/${post.slug}`)}
+              href={`/blog/${post.slug}`}
+              onClick={followLink(onNavigate)}
               style={{
+                display: 'block', textDecoration: 'none',
                 textAlign: 'left', background: 'rgba(255,255,255,0.04)',
                 border: '1px solid rgba(255,255,255,0.1)', borderRadius: '0.9rem',
                 padding: '1.25rem 1.4rem', cursor: 'pointer', color: 'inherit',
@@ -51,7 +56,7 @@ export function BlogIndexPage({ onNavigate }: { onNavigate: (path: string) => vo
               {post.excerpt && (
                 <div style={{ fontSize: '0.9rem', color: '#d4d4d4', lineHeight: 1.5 }}>{post.excerpt}</div>
               )}
-            </button>
+            </a>
           ))}
         </div>
       </div>

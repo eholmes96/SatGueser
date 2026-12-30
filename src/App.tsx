@@ -9,6 +9,7 @@ import { DailyRecapCard } from './components/DailyRecapCard'
 import { DailyLeaderboard } from './components/DailyLeaderboard'
 import { ScoreBreakdown } from './components/ScoreBreakdown'
 import { DifficultyBadge } from './components/DifficultyBadge'
+import { HowToPlay } from './components/HowToPlay'
 import { secondaryButtonStyle, primaryButtonLargeStyle, primaryButtonCompactStyle, primaryButtonWideStyle } from './components/buttonStyles'
 import { US_CITIES } from './data/usCities'
 import { GLOBAL_CITIES } from './data/globalCities'
@@ -114,7 +115,10 @@ function directionEntries(cityName: string, target: City): ThreadEntry[] {
   return coords ? [{ kind: 'direction', text: buildDirectionalHint(coords, target, cityName) }] : []
 }
 
-function App({ onGameActiveChange }: { onGameActiveChange?: (active: boolean) => void } = {}) {
+function App({ onGameActiveChange, onNavigate }: {
+  onGameActiveChange?: (active: boolean) => void
+  onNavigate: (path: string) => void
+}) {
   const { state, startGame, startTimer, pauseTimer, selectDifficulty, startDailyChallenge, submitGuess, nextRound, dailyStatus, isNewHighScore } = useGameState()
   const activeCity = state.cities[state.activeCityIndex]
   // The bar tracks the score clock, so it drops on each penalized wrong guess
@@ -389,12 +393,15 @@ function App({ onGameActiveChange }: { onGameActiveChange?: (active: boolean) =>
           </h1>
 
           {titleMode === 'idle' && (
-            <button
-              onClick={startGame}
-              style={{ ...primaryButtonLargeStyle, marginBottom: 'auto', flex: '0 0 auto' }}
-            >
-              Start Game
-            </button>
+            <>
+              <button
+                onClick={startGame}
+                style={{ ...primaryButtonLargeStyle, flex: '0 0 auto' }}
+              >
+                Start Game
+              </button>
+              <HowToPlay onNavigate={onNavigate} />
+            </>
           )}
 
           {titleMode === 'difficulty' && (

@@ -1,10 +1,15 @@
-import { useEffect } from 'react'
+import { usePageHead } from '../hooks/usePageHead'
+import { followLink } from '../hooks/useRoute'
 import { ACCENT, formatDate, getPost } from './posts'
 
 export function BlogPostPage({ slug, onNavigate }: { slug: string; onNavigate: (path: string) => void }) {
   const post = getPost(slug)
 
-  useEffect(() => { document.title = post ? `${post.title} — SatGueser` : 'Post not found — SatGueser' }, [post])
+  usePageHead(
+    post ? `${post.title} — SatGueser` : 'Post not found — SatGueser',
+    post?.excerpt ?? '',
+    post ? `/blog/${post.slug}` : '/blog',
+  )
 
   return (
     <div style={{
@@ -16,15 +21,17 @@ export function BlogPostPage({ slug, onNavigate }: { slug: string; onNavigate: (
       overflowY: 'auto',
     }}>
       <div style={{ maxWidth: 680, margin: '0 auto', padding: '3rem 1.25rem 4rem' }}>
-        <button
-          onClick={() => onNavigate('/blog')}
+        <a
+          href="/blog"
+          onClick={followLink(onNavigate)}
           style={{
+            display: 'inline-block', textDecoration: 'none',
             background: 'none', border: 'none', color: '#9ca3af', cursor: 'pointer',
             fontSize: '0.85rem', padding: 0, marginBottom: '1.5rem',
           }}
         >
           ← Back to Tips &amp; Tricks
-        </button>
+        </a>
 
         {!post ? (
           <p style={{ color: '#9ca3af' }}>That post doesn't exist.</p>

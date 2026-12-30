@@ -86,6 +86,9 @@ Not linked from the game UI. (Separately, adding `?debug` to the game URL shows 
 ### Blog
 Markdown-based Tips & Tricks at `/blog` — frontmatter + `marked`, same content-as-data-file pattern as city/island datasets.
 
+### Search engines
+`scripts/seo.ts` (a Vite build plugin) writes `sitemap.xml` and an HTML file per blog page into `dist/`, so a new post needs nothing extra; a slug must be lowercase letters, digits and dashes. `renderPage` replaces tags in the built `index.html` and fails the build if one is missing. `usePageHead` keeps title, description and canonical right between views; the game's defaults are in both `index.html` and `Root.tsx`. Keep the opening screen's text (`HowToPlay`) accurate: it's what search engines read.
+
 ## Working conventions
 
 - README.md has a "Version history" section (most-recent-first dated changelog). Check it before assuming something is not done. Update it the same way after finishing new work.

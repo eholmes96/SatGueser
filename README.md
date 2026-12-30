@@ -80,6 +80,13 @@ The `/api/submit-daily` function is pre-bundled from `functions-src/` into a sel
 
 No formal releases/tags yet — this is a running log of notable changes, most recent first.
 
+**2026-12-30 — Make the site findable in search**
+
+- Added `robots.txt`, a sitemap, canonical addresses and structured data.
+- Each blog page is now built as its own HTML file, with its own title, description and text (`scripts/seo.ts`).
+- The opening screen has a short **How to play** and a link to Tips & Tricks.
+- `/dev` is marked `noindex`.
+
 **2026-12-28 — A leaderboard for the Daily Challenge**
 
 > **Before merging to production:** run `supabase/migrations/20261228000000_daily_leaderboard_with_guests.sql` in Supabase. Until it's run, results show "Couldn't load the leaderboard." and guests' scores aren't recorded.

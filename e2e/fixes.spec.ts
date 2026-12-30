@@ -193,3 +193,20 @@ test('× at any moment just after starting leaves the menu on screen', async ({ 
   })
   expect(blankAt, 'delays (ms) after which × left nothing on screen').toEqual([])
 })
+
+test('the opening screen links to the blog, and each view sets its own canonical address', async ({ page }) => {
+  await page.route(/mapbox\.com/, route => route.fulfill({ status: 204, body: '' }))
+  await page.goto('/')
+  const canonical = page.locator('link[rel="canonical"]')
+  // Survives only if the page isn't reloaded.
+  await page.evaluate(() => { document.body.dataset.sameDocument = 'yes' })
+
+  await page.getByRole('link', { name: 'Tips & Tricks' }).click()
+  await expect(canonical).toHaveAttribute('href', 'https://satgueser.app/blog')
+  await page.getByRole('link', { name: /How to spot|spot cities/i }).first().click()
+  await expect(canonical).toHaveAttribute('href', /\/blog\/2026-/)
+  await page.getByRole('link', { name: '← Back to Tips & Tricks' }).click()
+  await page.getByRole('link', { name: '← Back to game' }).click()
+  await expect(canonical).toHaveAttribute('href', 'https://satgueser.app/')
+  await expect(page.locator('body')).toHaveAttribute('data-same-document', 'yes')
+})

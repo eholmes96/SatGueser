@@ -742,7 +742,9 @@ export const MapReveal = memo(function MapReveal({ city, nextCity, roundToken, d
           </p>
         </div>
       )}
-      {mapUnavailable && (
+      {/* Only during a round: on the menu it would be unseen, but still on the
+          page for a search engine without WebGL to read as the site's text. */}
+      {playing && mapUnavailable && (
         // No full-screen backdrop and no pointer capture, unlike the load-error
         // card: the rest of the UI (menus, blog, account) stays usable.
         <div style={{
